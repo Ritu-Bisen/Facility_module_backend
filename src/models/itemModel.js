@@ -42,7 +42,7 @@ async function getItemDetails(itemId) {
 
 async function getDrugs() {
   const query = `
-    SELECT itemid, itemcode, itemname
+    SELECT itemid, itemcode, itemname, strength1
     FROM vmasitems
     ORDER BY itemname
   `;
@@ -51,7 +51,8 @@ async function getDrugs() {
   return result.rows.map(row => ({
     itemid: row.ITEMID || row.itemid,
     itemcode: row.ITEMCODE || row.itemcode,
-    itemname: row.ITEMNAME || row.itemname
+    itemname: row.ITEMNAME || row.itemname,
+    strength1: row.STRENGTH1 || row.strength1
   }));
 }
 

@@ -3,7 +3,7 @@ const storageLocationModel = require('../models/storageLocationModel');
 const storageLocationController = {
   getLocations: async (req, res, next) => {
     try {
-      const facilityId = req.user.facilityId;
+      const facilityId = req.user?.facilityId || req.user?.facilityid;
       const page = parseInt(req.query.page) || 1;
       const limit = parseInt(req.query.limit) || 20;
       const searchId = req.query.searchId || null;

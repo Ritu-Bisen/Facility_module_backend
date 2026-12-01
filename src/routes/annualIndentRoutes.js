@@ -90,10 +90,15 @@ router.get('/dao/item-wise-ai', ayushAnnualIndentController.getDaoItemWiseAi);
 router.get('/cmho/fin-years', cmhoAnnualIndentController.getFinYears);
 router.get('/cmho/status-report', cmhoAnnualIndentController.getStatusReport);
 router.get('/cmho/bmo-approved-status', cmhoAnnualIndentController.getBmoApprovedStatusReport);
+router.get('/approved-indent-facilities', cmhoAnnualIndentController.getApprovedIndentFacilities);
+router.get('/approved-indent-report', cmhoAnnualIndentController.getApprovedIndentReport);
+router.get('/cmho/approved-indent-facilities', cmhoAnnualIndentController.getApprovedIndentFacilities);
+router.get('/cmho/approved-indent-report', cmhoAnnualIndentController.getApprovedIndentReport);
 
 // CHC Annual Indent Routes
 router.get('/chc/fin-years', chcAnnualIndentController.getFinYears);
 router.get('/chc/status-report', chcAnnualIndentController.getStatusReport);
+router.get('/chc/preapproval-report', chcAnnualIndentController.getPreapprovalReport);
 
 // ==========================================
 // 4. Non-EDL Annual Indent Routes (Delegated)

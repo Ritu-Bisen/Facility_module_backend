@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const { ensureIndentHasItems } = require('../utils/indentValidationHelper');
 
 // ==========================================
 // 1. AYUSH Upload & Forward Page (Image 2)
@@ -663,13 +664,18 @@ async function uploadExcelAyushIndentItems(facilityId, finYearId, indentId, item
 async function freezeAyushIndent(facilityId, finYearId, indentId) {
   try {
     const indId = Number(indentId);
+    const check = await ensureIndentHasItems(indId);
+    if (!check.ok) {
+      return { success: false, message: check.message };
+    }
+
     const q1 = `update masAnualIndent set status='C', indentdate=sysdate, entrydate=sysdate, freezdatetime=sysdate where indentid = :indId`;
     await db.execute(q1, { indId }, { autoCommit: true });
 
     const q2 = `update anualindent set status='C', freezdatetime=sysdate where indentid = :indId`;
     await db.execute(q2, { indId }, { autoCommit: true });
 
-    return true;
+    return { success: true };
   } catch (error) {
     console.error('Error freezing Ayush Indent:', error);
     throw error;

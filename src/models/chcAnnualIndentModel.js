@@ -397,6 +397,71 @@ async function getChcIndentStatusReport(chcFacilityId, finYearId) {
   }
 }
 
+// CHC Preapproval Report (DetailCHCAprovalItemStatus.aspx.cs)
+async function getChcPreapprovalReport(usrFacilityID, finYearId) {
+  try {
+    const facId = Number(usrFacilityID) || 0;
+    const fyId = Number(finYearId) || 547;
+
+    // GetDist()
+    let distId = 0;
+    const distRes = await db.execute(
+      `SELECT districtid FROM masfacilities WHERE facilityid = :facId`,
+      { facId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+    if (distRes.rows && distRes.rows.length > 0) {
+      distId = Number(distRes.rows[0].DISTRICTID || distRes.rows[0].districtid || 0);
+    }
+
+    const query = `
+      SELECT 0 AS SlNo,
+             m.itemcode,
+             m.itemname,
+             m.strength1 AS strength,
+             a.rate,
+             f.facilityname,
+             a.facilityindentqty,
+             a.consumption,
+             a.actualconsumption,
+             a.projectedconsumption,
+             a.currentstock,
+             NVL(a.bmoapprovedqty, 0) AS bmoapprovedqty,
+             NVL(a.cmhoapprovedqty, 0) AS cmhoapprovedqty
+      FROM anualindent a
+      INNER JOIN masanualindent ma ON ma.indentid = a.indentid
+      INNER JOIN masitems m ON m.itemid = a.itemid
+      INNER JOIN masfacilities f ON f.facilityid = a.facilityid
+      INNER JOIN masfacilitytypes mft ON mft.facilitytypeid = f.facilitytypeid
+      WHERE f.districtid = :distId
+        AND mft.hodid = 2
+        AND f.chcfacilityid = :facId
+        AND ma.accyrsetid = :fyId
+      ORDER BY m.itemcode
+    `;
+
+    const result = await db.execute(query, { distId, facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return (result.rows || []).map((r, idx) => ({
+      slNo: idx + 1,
+      facilityName: r.FACILITYNAME || r.facilityname || '',
+      itemCode: r.ITEMCODE || r.itemcode || '',
+      itemName: r.ITEMNAME || r.itemname || '',
+      strength: r.STRENGTH || r.strength || '',
+      rate: Number(r.RATE ?? r.rate ?? 0),
+      issuedFromWh: Number(r.CONSUMPTION ?? r.consumption ?? 0),
+      actualConsumption: Number(r.ACTUALCONSUMPTION ?? r.actualconsumption ?? 0),
+      estimatedConsumption: Number(r.PROJECTEDCONSUMPTION ?? r.projectedconsumption ?? 0),
+      currentStock: Number(r.CURRENTSTOCK ?? r.currentstock ?? 0),
+      facilityIndentQty: Number(r.FACILITYINDENTQTY ?? r.facilityindentqty ?? 0),
+      bmoApprovedQty: Number(r.BMOAPPROVEDQTY ?? r.bmoapprovedqty ?? 0),
+      cmhoApprovedQty: Number(r.CMHOAPPROVEDQTY ?? r.cmhoapprovedqty ?? 0)
+    }));
+  } catch (error) {
+    console.error('Error fetching CHC Preapproval Report:', error);
+    throw error;
+  }
+}
+
 module.exports = {
   getChcFinYears,
   getChcDrugs,
@@ -406,5 +471,6 @@ module.exports = {
   getChcDispatchDetails,
   saveChcDispatchDetails,
   freezeChcIndent,
-  getChcIndentStatusReport
+  getChcIndentStatusReport,
+  getChcPreapprovalReport
 };

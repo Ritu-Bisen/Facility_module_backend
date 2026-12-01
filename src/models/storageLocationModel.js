@@ -9,11 +9,19 @@ const storageLocationModel = {
       FROM MasRacks
       WHERE warehouseid = :facilityId
     `;
-    const binds = { facilityId };
+    const binds = { facilityId: Number(facilityId) };
 
-    if (searchId) {
-      query += ` AND RackID = :searchId `;
-      binds.searchId = searchId;
+    if (searchId && String(searchId).trim() !== '') {
+      const trimmedSearch = String(searchId).trim();
+      const numId = Number(trimmedSearch);
+      if (!isNaN(numId) && numId > 0) {
+        query += ` AND (RackID = :searchId OR LOWER(locationno) = LOWER(:searchStr)) `;
+        binds.searchId = numId;
+        binds.searchStr = trimmedSearch;
+      } else {
+        query += ` AND LOWER(locationno) LIKE :searchLike `;
+        binds.searchLike = `%${trimmedSearch.toLowerCase()}%`;
+      }
     }
 
     query += `

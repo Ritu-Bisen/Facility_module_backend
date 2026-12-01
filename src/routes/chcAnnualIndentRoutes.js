@@ -30,4 +30,7 @@ router.post('/freeze', chcAnnualIndentController.freezeIndent);
 // Status Report of sub-facilities under Parent CHC
 router.get('/status-report', chcAnnualIndentController.getStatusReport);
 
+// CHC Preapproval Report (DetailCHCAprovalItemStatus.aspx)
+router.get('/preapproval-report', chcAnnualIndentController.getPreapprovalReport);
+
 module.exports = router;

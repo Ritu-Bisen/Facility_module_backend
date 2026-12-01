@@ -96,7 +96,10 @@ async function freezeDhIndent(req, res) {
   try {
     const facilityId = req.body.facilityId || req.user?.facilityId || 22595;
     const { finYearId, indentId } = req.body;
-    await dhAnnualIndentModel.freezeDhIndent(facilityId, finYearId, indentId);
+    const result = await dhAnnualIndentModel.freezeDhIndent(facilityId, finYearId, indentId);
+    if (result && result.success === false) {
+      return res.status(400).json({ success: false, error: result.message });
+    }
     res.json({ success: true, message: 'DH indent finalized successfully' });
   } catch (error) {
     console.error('Error in freezeDhIndent:', error);

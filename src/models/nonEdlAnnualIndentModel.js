@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const { ensureIndentHasItems } = require('../utils/indentValidationHelper');
 
 function getDynamicIndentHeaders() {
   const now = new Date();
@@ -507,13 +508,18 @@ async function uploadExcelNonEdlIndentItems(facilityId, finYearId, indentId, row
 async function freezeNonEdlIndent(facilityId, finYearId, indentId) {
   try {
     const indId = Number(indentId);
+    const check = await ensureIndentHasItems(indId);
+    if (!check.ok) {
+      return { success: false, message: check.message };
+    }
+
     const q1 = `update masAnualIndent set status='C', entrydate=sysdate, indentdate=sysdate, freezdatetime=sysdate where NONEDLIndentType='Y' and isReagent is null and indentid = :indId`;
     await db.execute(q1, { indId }, { autoCommit: true });
 
     const q2 = `update anualindent set status='C' where indentid = :indId`;
     await db.execute(q2, { indId }, { autoCommit: true });
 
-    return true;
+    return { success: true };
   } catch (error) {
     console.error('Error freezing Non-EDL Indent:', error);
     throw error;

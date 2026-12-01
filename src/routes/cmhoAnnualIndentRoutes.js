@@ -14,4 +14,18 @@ router.get('/status-report', cmhoAnnualIndentController.getStatusReport);
 // BMO Approved Status Report
 router.get('/bmo-approved-status', cmhoAnnualIndentController.getBmoApprovedStatusReport);
 
+// Approved Indent Report & Facilities (FacilityAnnualIndentApprovalStatus.aspx)
+router.get('/approved-indent-facilities', cmhoAnnualIndentController.getApprovedIndentFacilities);
+router.get('/approved-indent-report', cmhoAnnualIndentController.getApprovedIndentReport);
+
+// CMHO Approval Routes (CMHOApprovalMain.aspx, CMHOApproval.aspx, SummaryCMHOApprovalReport.aspx)
+router.get('/approval-main', cmhoAnnualIndentController.getApprovalOverview);
+router.get('/drugs', cmhoAnnualIndentController.getDrugs);
+router.get('/item-approval-data', cmhoAnnualIndentController.getItemApprovalData);
+router.post('/approve-item', cmhoAnnualIndentController.approveItem);
+router.get('/dispatch-details', cmhoAnnualIndentController.getDispatchDetails);
+router.post('/save-dispatch', cmhoAnnualIndentController.saveDispatchDetails);
+router.post('/freeze', cmhoAnnualIndentController.freezeApproval);
+router.get('/summary-report', cmhoAnnualIndentController.getSummaryReport);
+
 module.exports = router;

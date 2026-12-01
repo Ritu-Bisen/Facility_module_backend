@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const { ensureIndentHasItems } = require('../utils/indentValidationHelper');
 
 // Financial Years for DH Upload & Forward Annual Indent
 async function getDhUploadForwardFinYears() {
@@ -395,8 +396,8 @@ async function uploadExcelDhIndentItems(facilityId, finYearId, indentId, items) 
     } catch (e) { }
 
     const existingRes = await connection.execute(
-      `select anualindentid, itemid, upper(itemcode) as itemcode from anualindent where indentid = :indId`,
-      { indId },
+      `select anualindentid, itemid, upper(itemcode) as itemcode from anualindent where indentid = :indId or (facilityid = :facId and accyrsetid = :fyId)`,
+      { indId, facId, fyId },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     );
     const existingByItemId = new Map();
@@ -410,7 +411,7 @@ async function uploadExcelDhIndentItems(facilityId, finYearId, indentId, items) 
 
     const masRes = await connection.execute(
       `select upper(itemcode) as code, itemid, nvl(unitcount, 1) as unitcount from masitems`,
-      {},
+      [],
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     );
     const masMap = new Map();
@@ -426,21 +427,22 @@ async function uploadExcelDhIndentItems(facilityId, finYearId, indentId, items) 
 
     const idRes = await connection.execute(
       `select nvl(max(anualindentid), 0) as maxid from anualindent`,
-      {},
+      [],
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     );
     let nextId = Number(idRes.rows && idRes.rows[0] ? (idRes.rows[0].MAXID || idRes.rows[0].maxid || 0) : 0) + 1;
 
     await connection.execute(
-      `delete from anualindent where indentid = :indId and (facilityindentqty is null or facilityindentqty <= 0)`,
-      { indId }
+      `delete from anualindent where (indentid = :indId or (facilityid = :facId and accyrsetid = :fyId)) and (facilityindentqty is null or facilityindentqty <= 0)`,
+      { indId, facId, fyId }
     );
     await connection.commit();
 
     let updatedCount = 0;
     const updateQuery = `
       update anualindent 
-      set facilityindentqty = :qty,
+      set indentid = :indId,
+          facilityindentqty = :qty,
           consumption = :cons,
           actualconsumption = :actCons,
           projectedconsumption = :projCons,
@@ -484,7 +486,7 @@ async function uploadExcelDhIndentItems(facilityId, finYearId, indentId, items) 
 
       const existingId = existingByItemId.get(itemId) || existingByItemCode.get(upperCode);
       if (existingId) {
-        await connection.execute(updateQuery, { qty, cons, actCons, projCons, stock, rate, anualIndentId: existingId });
+        await connection.execute(updateQuery, { indId, qty, cons, actCons, projCons, stock, rate, anualIndentId: existingId });
         updatedCount++;
       } else {
         const currentId = nextId++;
@@ -928,13 +930,18 @@ async function getDhIndentPdfItems(indentId) {
 async function freezeDhIndent(facilityId, finYearId, indentId) {
   try {
     const indId = Number(indentId);
+    const check = await ensureIndentHasItems(indId);
+    if (!check.ok) {
+      return { success: false, message: check.message };
+    }
+
     const q1 = `update masAnualIndent set status='C', indentdate=sysdate, entrydate=sysdate, freezdatetime=sysdate where indentid = :indId`;
     await db.execute(q1, { indId }, { autoCommit: true });
 
     const q2 = `update anualindent set status='C', freezdatetime=sysdate where indentid = :indId`;
     await db.execute(q2, { indId }, { autoCommit: true });
 
-    return true;
+    return { success: true };
   } catch (error) {
     console.error('Error freezing DH Indent:', error);
     throw error;

@@ -148,9 +148,16 @@ async function getConnection() {
   const p = await getPool();
   const conn = await p.getConnection();
   const originalExecute = conn.execute.bind(conn);
-  conn.execute = function (sql, binds, options) {
+  conn.execute = function (sql, ...args) {
+    if (args.length === 0) {
+      return originalExecute(sql);
+    }
+    const [binds, options, ...rest] = args;
     const safeBinds = sanitizeBinds(sql, binds);
-    return originalExecute(sql, safeBinds, options);
+    if (args.length === 1) {
+      return originalExecute(sql, safeBinds);
+    }
+    return originalExecute(sql, safeBinds, options, ...rest);
   };
   return conn;
 }

@@ -43,6 +43,9 @@ router.get('/dhs-indent-items', ctrl.getDhsIndentItems);
 // GET  /api/monthly-indent/against-approval-indent
 router.get('/against-approval-indent', ctrl.getAgainstApprovalIndentItems);
 
+// GET  /api/monthly-indent/all-drugs
+router.get('/all-drugs', require('../controllers/itemController').getDrugs);
+
 // GET  /api/monthly-indent/other-item
 router.get('/other-item', ctrl.getOtherItem);
 

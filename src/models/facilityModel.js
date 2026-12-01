@@ -7,6 +7,9 @@ async function getItems(facilityId, inStockOnly = false) {
     query = `
       SELECT
         mi.itemid,
+        mi.itemcode,
+        mi.itemname,
+        mi.strength1,
         (mi.itemcode || '-' || mi.itemname || '-' || mi.strength1) AS displayname
       FROM tbfacilityreceiptbatches rb
       INNER JOIN tbfacilityreceiptitems i
@@ -46,6 +49,9 @@ async function getItems(facilityId, inStockOnly = false) {
     query = `
       SELECT
         mi.itemid,
+        mi.itemcode,
+        mi.itemname,
+        mi.strength1,
         (mi.itemcode || '-' || mi.itemname || '-' || mi.strength1) AS displayname
       FROM tbfacilityreceiptbatches rb
       INNER JOIN tbfacilityreceiptitems i
@@ -68,6 +74,9 @@ async function getItems(facilityId, inStockOnly = false) {
   
   return result.rows.map(row => ({
     itemid: row.ITEMID,
+    itemcode: row.ITEMCODE,
+    itemname: row.ITEMNAME,
+    strength1: row.STRENGTH1,
     displayname: row.DISPLAYNAME
   }));
 }

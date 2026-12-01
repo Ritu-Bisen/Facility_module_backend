@@ -142,7 +142,7 @@ async function getItemsByCategory(req, res) {
  */
 async function getStorageLocations(req, res) {
   try {
-    const facilityId = req.user?.facilityId;
+    const facilityId = req.user?.facilityId || req.user?.facilityid;
     if (!facilityId) {
       return res.status(400).json({ success: false, message: 'Facility ID required' });
     }
@@ -150,10 +150,10 @@ async function getStorageLocations(req, res) {
     const query = `
       SELECT rackid AS "rackId", locationno AS "locationNo" 
       FROM masracks 
-      WHERE facilityid = :facilityId 
+      WHERE warehouseid = :facilityId 
       ORDER BY locationno
     `;
-    const result = await db.execute(query, { facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+    const result = await db.execute(query, { facilityId: Number(facilityId) }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
     res.json({ success: true, data: result.rows || [] });
   } catch (error) {
     console.error('Error fetching storage locations:', error);

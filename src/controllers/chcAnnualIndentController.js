@@ -120,6 +120,23 @@ async function getStatusReport(req, res) {
   }
 }
 
+async function getPreapprovalReport(req, res) {
+  try {
+    const facilityId = req.query.facilityId || req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const finYearId = req.query.finYearId || 547;
+
+    if (!facilityId) {
+      return res.status(400).json({ success: false, error: 'Facility ID is required' });
+    }
+
+    const data = await chcAnnualIndentModel.getChcPreapprovalReport(facilityId, finYearId);
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('Error in chcAnnualIndentController.getPreapprovalReport:', error);
+    res.status(500).json({ success: false, error: 'Internal Server Error' });
+  }
+}
+
 module.exports = {
   getFinYears,
   getDrugs,
@@ -130,6 +147,7 @@ module.exports = {
   saveDispatchDetails,
   freezeIndent,
   getStatusReport,
+  getPreapprovalReport,
 
   // Aliases with Chc prefix
   getChcFinYears: getFinYears,
@@ -140,5 +158,6 @@ module.exports = {
   getChcDispatchDetails: getDispatchDetails,
   saveChcDispatchDetails: saveDispatchDetails,
   freezeChcIndent: freezeIndent,
-  getChcStatusReport: getStatusReport
+  getChcStatusReport: getStatusReport,
+  getChcPreapprovalReport: getPreapprovalReport
 };

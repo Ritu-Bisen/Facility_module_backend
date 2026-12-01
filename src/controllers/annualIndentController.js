@@ -195,7 +195,10 @@ async function freezeIndent(req, res) {
   try {
     const facilityId = req.body.facilityId || req.user?.facilityId || 22595;
     const { finYearId, indentId } = req.body;
-    await annualIndentModel.freezeIndent(facilityId, finYearId, indentId);
+    const result = await annualIndentModel.freezeIndent(facilityId, finYearId, indentId);
+    if (result && result.success === false) {
+      return res.status(400).json({ success: false, error: result.message });
+    }
     res.json({ success: true, message: 'Indent finalized successfully' });
   } catch (error) {
     console.error('Error in freezeIndent:', error);

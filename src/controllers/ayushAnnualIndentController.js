@@ -123,7 +123,10 @@ async function freezeAyushIndent(req, res) {
   try {
     const facilityId = req.body.facilityId || req.user?.facilityId || 29609;
     const { finYearId, indentId } = req.body;
-    await ayushAnnualIndentModel.freezeAyushIndent(facilityId, finYearId, indentId);
+    const result = await ayushAnnualIndentModel.freezeAyushIndent(facilityId, finYearId, indentId);
+    if (result && result.success === false) {
+      return res.status(400).json({ success: false, error: result.message });
+    }
     res.json({ success: true, message: 'Ayush indent finalized successfully' });
   } catch (error) {
     console.error('Error in freezeAyushIndent:', error);

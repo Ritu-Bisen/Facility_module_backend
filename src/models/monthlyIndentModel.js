@@ -303,7 +303,7 @@ async function getNocItems(nocId, facilityId = null, isMC = false) {
           mi.STRENGTH1,
           mi.UNIT,
           NVL(mi.UNITCOUNT, 1) AS UNITCOUNT,
-          mi.EDL,
+          case when mi.ISEDL = 1 then 'EDL' else 'Non-EDL' end as EDL,
           b.requestedqty * NVL(mi.unitcount, 1) AS AbsQty,
           b.requestedqty * NVL(mi.unitcount, 1) AS REQUESTEDQTY,
           a.status AS STATUS,
@@ -422,7 +422,7 @@ async function getNocItems(nocId, facilityId = null, isMC = false) {
       m.STRENGTH1,
       m.UNIT,
       NVL(m.UNITCOUNT, 1) AS UNITCOUNT,
-      m.EDL,
+      case when m.ISEDL = 1 then 'EDL' else 'Non-EDL' end as EDL,
       b.REQUESTEDQTY * NVL(m.UNITCOUNT, 1) AS REQUESTEDQTY,
       b.REQUESTEDQTY * NVL(m.UNITCOUNT, 1) AS ABSQTY,
       NVL(b.WHSTOCK, 0) * NVL(m.UNITCOUNT, 1) AS WHSTOCK,
@@ -1116,12 +1116,12 @@ where (l.MCID = :categoryId OR :categoryId IS NULL OR :categoryId = 0 OR :catego
 
 and WAREHOUSEID in
 (
-    select mappedwh from masfacilities where facilityid=:facilityId
+    select warehouseid from masfacilitywh where facilityid=:facilityId
 )
 and ${qtyCondition}
-and e.edlcat <= (select eldcat from masfacilityTypes ty 
+and (e.edlcat is null or e.edlcat <= (select eldcat from masfacilityTypes ty 
                  inner join masfacilities f on f.facilitytypeid=ty.facilitytypeid 
-                 where f.facilityid=:facilityId)
+                 where f.facilityid=:facilityId))
 order by GROUPNAME, ITEMNAME
   `;
   const binds = { facilityId, categoryId };
@@ -1632,15 +1632,17 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
   const whId = whRes.rows.length > 0 ? whRes.rows[0].WAREHOUSEID : '0';
 
   // 2. Get Unit Count and Item Details safely
-  let unitCount = 1, strength = '', sku = '', edlType = '', itemTypeName = '';
+  let unitCount = 1, strength = '', sku = '', edlType = '', itemTypeName = '', itemCode = '', itemName = '';
   
   try {
-    const unitQuery = `SELECT NVL(UNITCOUNT, 1) as UNITCOUNT, STRENGTH1, UNIT FROM masitems WHERE itemid = :itemId`;
+    const unitQuery = `SELECT NVL(UNITCOUNT, 1) as UNITCOUNT, STRENGTH1, UNIT, ITEMCODE, ITEMNAME FROM masitems WHERE itemid = :itemId`;
     const unitRes = await db.execute(unitQuery, { itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     if (unitRes.rows.length > 0) {
       unitCount = unitRes.rows[0].UNITCOUNT || 1;
       strength = unitRes.rows[0].STRENGTH1;
       sku = unitRes.rows[0].UNIT;
+      itemCode = unitRes.rows[0].ITEMCODE || '';
+      itemName = unitRes.rows[0].ITEMNAME || '';
     }
   } catch (e) {
     console.error('Error fetching unit details:', e);
@@ -1657,10 +1659,10 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
   }
 
   try {
-    const edlQuery = `SELECT EDL FROM MASITEMS WHERE itemid = :itemId`;
+    const edlQuery = `SELECT NVL(EDLCAT, 0) as EDLCAT, ISEDL FROM MASITEMS WHERE itemid = :itemId`;
     const edlRes = await db.execute(edlQuery, { itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     if (edlRes.rows.length > 0) {
-      edlType = edlRes.rows[0].EDL;
+      edlType = edlRes.rows[0].EDLCAT > 0 ? String(edlRes.rows[0].EDLCAT) : (edlRes.rows[0].ISEDL == 1 ? 'Y' : 'Non-EDL');
     }
   } catch (e) {
     console.error('Error fetching edl details:', e);
@@ -1985,7 +1987,9 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
     strength,
     sku,
     itemTypeName,
-    edlType
+    edlType,
+    itemCode,
+    itemName
   };
 }
 
