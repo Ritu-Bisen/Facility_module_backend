@@ -22,7 +22,9 @@ router.get('/approved-indent-report', cmhoAnnualIndentController.getApprovedInde
 router.get('/approval-main', cmhoAnnualIndentController.getApprovalOverview);
 router.get('/drugs', cmhoAnnualIndentController.getDrugs);
 router.get('/item-approval-data', cmhoAnnualIndentController.getItemApprovalData);
+router.get('/all-items-approval-data', cmhoAnnualIndentController.getAllItemsApprovalData);
 router.post('/approve-item', cmhoAnnualIndentController.approveItem);
+router.post('/approve-items-bulk', cmhoAnnualIndentController.approveItemsBulk);
 router.get('/dispatch-details', cmhoAnnualIndentController.getDispatchDetails);
 router.post('/save-dispatch', cmhoAnnualIndentController.saveDispatchDetails);
 router.post('/freeze', cmhoAnnualIndentController.freezeApproval);

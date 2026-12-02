@@ -657,8 +657,8 @@ async function generateSupplyOrderNo(facilityId, finYearId) {
 async function saveSupplyOrderHeader(facilityId, data) {
   let { poNoId, accYrSetId, sourceId, schemeId, lpSupplierId, contractId, poNo, poDate, categoryId, psaCode, icCode, supplierCode, autoSoCode, lpBudgetId, budgetId } = data;
   
-  sourceId = sourceId || 1;
-  schemeId = schemeId || 1;
+  sourceId = sourceId || null;
+  schemeId = schemeId || null;
   categoryId = categoryId || 1;
   icCode = icCode || '';
   const finalBudgetId = lpBudgetId || budgetId || categoryId || null;
@@ -785,6 +785,9 @@ async function getSupplierReceipts(finYearId, facilityId) {
 }
 
 async function getReceiptHeaderData(mode, id, facilityId) {
+  const numericId = Number(id);
+  if (!Number.isFinite(numericId)) return null;
+
   if (mode === 'edit') {
     const sql = `
       SELECT 
@@ -795,8 +798,8 @@ async function getReceiptHeaderData(mode, id, facilityId) {
         a.SupplierID as "supplierId",
         p.AccYrSetID as "accYrSetId",
         y.AccYear as "accYear",
-        p.SourceID as "sourceId",
-        p.SchemeID as "schemeId",
+        s1.SourceID as "sourceId",
+        s2.SchemeID as "schemeId",
         s1.SourceName as "sourceName",
         s2.SchemeName as "schemeName",
         p.PoNo as "poNo",
@@ -808,14 +811,14 @@ async function getReceiptHeaderData(mode, id, facilityId) {
         TO_CHAR(a.StkRegDate, 'DD-MM-YYYY') as "voucherDate"
       FROM tbfacilityreceipts a
       INNER JOIN LPsoOrderPlaced p ON p.PoNoID = a.PoNoID
-      INNER JOIN masAccYearSettings y ON y.AccYrSetID = p.AccYrSetID
-      INNER JOIN masSources s1 ON s1.SourceID = p.SourceID
-      INNER JOIN masSchemes s2 ON s2.SchemeID = p.SchemeID
+      LEFT JOIN masAccYearSettings y ON y.AccYrSetID = p.AccYrSetID
+      LEFT JOIN masSources s1 ON s1.SourceID = p.SourceID
+      LEFT JOIN masSchemes s2 ON s2.SchemeID = p.SchemeID
       LEFT JOIN masSuppliers sup1 ON sup1.SupplierID = p.SupplierID
       LEFT JOIN LPmasSuppliers sup2 ON sup2.LPSupplierID = p.LPSupplierID
       WHERE a.FacReceiptID = :id AND a.FacilityID = :facilityId
     `;
-    const res = await db.execute(sql, { id, facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+    const res = await db.execute(sql, { id: numericId, facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
     if (res.rows.length === 0) return null;
     return res.rows[0];
   } else if (mode === 'create') {
@@ -824,8 +827,8 @@ async function getReceiptHeaderData(mode, id, facilityId) {
         p.PoNoID as "poNoId",
         p.AccYrSetID as "accYrSetId",
         y.AccYear as "accYear",
-        p.SourceID as "sourceId",
-        p.SchemeID as "schemeId",
+        s1.SourceID as "sourceId",
+        s2.SchemeID as "schemeId",
         s1.SourceName as "sourceName",
         s2.SchemeName as "schemeName",
         p.PoNo as "poNo",
@@ -833,17 +836,25 @@ async function getReceiptHeaderData(mode, id, facilityId) {
         COALESCE(sup1.SupplierName, sup2.SupplierName) as "supplierName",
         p.SupplierID as "supplierId"
       FROM LPsoOrderPlaced p
-      INNER JOIN masAccYearSettings y ON y.AccYrSetID = p.AccYrSetID
-      INNER JOIN masSources s1 ON s1.SourceID = p.SourceID
-      INNER JOIN masSchemes s2 ON s2.SchemeID = p.SchemeID
+      LEFT JOIN masAccYearSettings y ON y.AccYrSetID = p.AccYrSetID
+      LEFT JOIN masSources s1 ON s1.SourceID = p.SourceID
+      LEFT JOIN masSchemes s2 ON s2.SchemeID = p.SchemeID
       LEFT JOIN masSuppliers sup1 ON sup1.SupplierID = p.SupplierID
       LEFT JOIN LPmasSuppliers sup2 ON sup2.LPSupplierID = p.LPSupplierID
       WHERE p.PoNoID = :id AND p.PSAID = :facilityId
     `;
-    const res = await db.execute(sql, { id, facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+    const res = await db.execute(sql, { id: numericId, facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
     if (res.rows.length === 0) return null;
     return res.rows[0];
   }
+  return null;
+}
+
+async function resolveValidMasterId(table, column, value) {
+  if (value === null || value === undefined || value === '') return null;
+  const sql = `SELECT ${column} AS ID FROM ${table} WHERE ${column} = :val`;
+  const res = await db.execute(sql, { val: value }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+  return res.rows.length > 0 ? value : null;
 }
 
 async function saveReceiptHeader(facilityId, data) {
@@ -858,6 +869,12 @@ async function saveReceiptHeader(facilityId, data) {
     const seqRes = await db.execute(seqSql, {}, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
     receiptId = seqRes.rows[0].ID || seqRes.rows[0].id;
 
+    // Validate optional FK columns so legacy/defaulted supply orders without matching masSources/masSchemes rows do not violate FK constraints
+    const [validSourceId, validSchemeId] = await Promise.all([
+      resolveValidMasterId('masSources', 'SourceID', data.sourceId),
+      resolveValidMasterId('masSchemes', 'SchemeID', data.schemeId)
+    ]);
+
     const sql = `
       INSERT INTO tbfacilityreceipts (
         FacReceiptID, FacilityID, SourceID, SchemeID, FacReceiptNo, FacReceiptDate, PoNoID, SupplierID, Status
@@ -868,8 +885,8 @@ async function saveReceiptHeader(facilityId, data) {
     await db.execute(sql, {
       receiptId,
       facilityId,
-      sourceId: data.sourceId,
-      schemeId: data.schemeId,
+      sourceId: validSourceId,
+      schemeId: validSchemeId,
       receiptNo: data.receiptNo,
       receiptDate: data.receiptDate,
       poNoId: data.poNoId,

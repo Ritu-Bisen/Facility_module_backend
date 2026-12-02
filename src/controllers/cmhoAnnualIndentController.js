@@ -54,19 +54,65 @@ async function getBmoApprovedStatusReport(req, res) {
   }
 }
 
+function getReportUserFlags(reqUser) {
+  const email = String(reqUser?.emailId || '').toLowerCase();
+  const roleName = String(reqUser?.roleName || '').toUpperCase();
+  const facType = String(reqUser?.facilityType || reqUser?.facilityTypeCode || '').toUpperCase();
+  const facTypeName = String(reqUser?.facilityTypeName || '').toUpperCase();
+  const facTypeId = String(reqUser?.facilityTypeId || reqUser?.facilitytypeid || '').trim();
+
+  const isCmho =
+    roleName.includes('CMHO') ||
+    facType.includes('CMHO') ||
+    facTypeName.includes('CHIEF MEDICAL') ||
+    facTypeId === '353' ||
+    email === 'admink@gnail.com';
+
+  const isMcOrDme =
+    ['364', '378'].includes(facTypeId) ||
+    facType.includes('DME') ||
+    facType.includes('MC') ||
+    facTypeName.includes('DME') ||
+    facTypeName.includes('MEDICAL COLLEGE');
+
+  const isAyush =
+    roleName.includes('AYUSH') ||
+    facType.includes('AYUSH') ||
+    facTypeName.includes('AYUSH');
+
+  const isPhc =
+    facTypeId === '358' ||
+    /\bPHC\b/i.test(facType) ||
+    /\bPHC\b/i.test(facTypeName) ||
+    /\bPHC\b/i.test(roleName) ||
+    (facTypeName.includes('PRIMARY HEALTH') && !facTypeName.includes('URBAN'));
+
+  const isDh =
+    !isMcOrDme &&
+    !isAyush &&
+    (facTypeId === '352' ||
+      /\bDH\b/i.test(facType) ||
+      /\bDH\b/i.test(facTypeName) ||
+      /\bDH\b/i.test(roleName) ||
+      facTypeName.includes('DISTRICT HOSPITAL'));
+
+  return { isCmho, isSelfOnly: !isCmho && (isPhc || isDh) };
+}
+
 async function getApprovedIndentFacilities(req, res) {
   try {
-    const facilityId = req.query.facilityId || req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const loggedInFacilityId = req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const { isCmho, isSelfOnly } = getReportUserFlags(req.user);
+    const facilityId = isSelfOnly && loggedInFacilityId
+      ? loggedInFacilityId
+      : (req.query.facilityId || loggedInFacilityId);
     let districtId = req.query.districtId || req.user?.districtId || req.user?.districtid || req.user?.DISTRICTID;
-    const roleName = String(req.user?.roleName || '').toUpperCase();
-    const facType = String(req.user?.facilityType || req.user?.facilityTypeCode || '').toUpperCase();
-    const isCmho = roleName.includes('CMHO') || facType.includes('CMHO');
 
     if (!districtId && facilityId) {
       districtId = await cmhoAnnualIndentModel.getFacilityDistrictId(facilityId);
     }
 
-    const data = await cmhoAnnualIndentModel.getReportFacilities(facilityId, isCmho, districtId);
+    const data = await cmhoAnnualIndentModel.getReportFacilities(facilityId, isCmho, districtId, isSelfOnly);
     res.json({ success: true, data });
   } catch (error) {
     console.error('Error in cmhoAnnualIndentController.getApprovedIndentFacilities:', error);
@@ -76,7 +122,11 @@ async function getApprovedIndentFacilities(req, res) {
 
 async function getApprovedIndentReport(req, res) {
   try {
-    const facilityId = req.query.facilityId || req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const loggedInFacilityId = req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const { isSelfOnly } = getReportUserFlags(req.user);
+    const facilityId = isSelfOnly && loggedInFacilityId
+      ? loggedInFacilityId
+      : (req.query.facilityId || loggedInFacilityId);
     const finYearId = req.query.finYearId || 548;
 
     if (!facilityId) {
@@ -145,6 +195,24 @@ async function getItemApprovalData(req, res) {
   }
 }
 
+async function getAllItemsApprovalData(req, res) {
+  try {
+    let districtId = req.query.districtId || req.user?.districtId || req.user?.districtid || req.user?.DISTRICTID;
+    const facilityId = req.query.facilityId || req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const finYearId = req.query.finYearId || 548;
+
+    if (!districtId && facilityId) {
+      districtId = await cmhoAnnualIndentModel.getFacilityDistrictId(facilityId);
+    }
+
+    const data = await cmhoAnnualIndentModel.getCmhoAllItemsApprovalData(districtId, finYearId, facilityId);
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('Error in cmhoAnnualIndentController.getAllItemsApprovalData:', error);
+    res.status(500).json({ success: false, error: 'Internal Server Error' });
+  }
+}
+
 async function approveItem(req, res) {
   try {
     let districtId = req.body.districtId || req.user?.districtId || req.user?.districtid || req.user?.DISTRICTID;
@@ -167,6 +235,36 @@ async function approveItem(req, res) {
   } catch (error) {
     console.error('Error in cmhoAnnualIndentController.approveItem:', error);
     res.status(500).json({ success: false, error: 'Internal Server Error' });
+  }
+}
+
+async function approveItemsBulk(req, res) {
+  try {
+    let districtId = req.body.districtId || req.user?.districtId || req.user?.districtid || req.user?.DISTRICTID;
+    const facilityId = req.body.facilityId || req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+    const finYearId = req.body.finYearId || 548;
+    const items = Array.isArray(req.body.items) ? req.body.items : [];
+
+    if (items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Please select at least one row to save' });
+    }
+
+    for (const item of items) {
+      const qty = Number(item.approveQty);
+      if (!item.itemId || isNaN(qty) || qty < 0) {
+        return res.status(400).json({ success: false, message: 'All selected rows must have valid itemId and quantity' });
+      }
+    }
+
+    if (!districtId && facilityId) {
+      districtId = await cmhoAnnualIndentModel.getFacilityDistrictId(facilityId);
+    }
+
+    const result = await cmhoAnnualIndentModel.approveCmhoItemsBulk(districtId, finYearId, facilityId, items);
+    res.json({ success: true, message: `${result.savedCount} item(s) approved successfully`, result });
+  } catch (error) {
+    console.error('Error in cmhoAnnualIndentController.approveItemsBulk:', error);
+    res.status(500).json({ success: false, message: 'Internal Server Error' });
   }
 }
 
@@ -246,7 +344,9 @@ module.exports = {
   getApprovalOverview,
   getDrugs,
   getItemApprovalData,
+  getAllItemsApprovalData,
   approveItem,
+  approveItemsBulk,
   getDispatchDetails,
   saveDispatchDetails,
   freezeApproval,

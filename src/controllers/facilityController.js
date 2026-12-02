@@ -24,13 +24,40 @@ async function getDistrictId(req, res) {
     }
     const db = require('../config/db');
     const oracledb = require('oracledb');
-    const result = await db.execute(
-      'SELECT DISTRICTID FROM MASFACILITIES WHERE FACILITYID = :facilityId',
-      { facilityId: Number(facilityId) },
-      { outFormat: oracledb.OUT_FORMAT_OBJECT }
-    );
-    const districtId = result.rows && result.rows[0] ? (result.rows[0].DISTRICTID || result.rows[0].districtid) : null;
-    res.json({ success: true, districtId: districtId !== null && districtId !== undefined ? Number(districtId) : null });
+    let districtId = null;
+    let warehouseId = null;
+
+    try {
+      const result = await db.execute(
+        `SELECT fac.DISTRICTID,
+                COALESCE(
+                  (SELECT mfw.WAREHOUSEID FROM MASFACILITYWH mfw WHERE mfw.FACILITYID = fac.FACILITYID AND ROWNUM = 1),
+                  d.WAREHOUSEID
+                ) AS WAREHOUSEID
+         FROM MASFACILITIES fac
+         LEFT JOIN MASDISTRICTS d ON d.DISTRICTID = fac.DISTRICTID
+         WHERE fac.FACILITYID = :facilityId`,
+        { facilityId: Number(facilityId) },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+      );
+      const row = result.rows && result.rows[0] ? result.rows[0] : null;
+      districtId = row ? (row.DISTRICTID ?? row.districtid ?? null) : null;
+      warehouseId = row ? (row.WAREHOUSEID ?? row.warehouseid ?? null) : null;
+    } catch (innerErr) {
+      const fallbackResult = await db.execute(
+        'SELECT DISTRICTID FROM MASFACILITIES WHERE FACILITYID = :facilityId',
+        { facilityId: Number(facilityId) },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+      );
+      const row = fallbackResult.rows && fallbackResult.rows[0] ? fallbackResult.rows[0] : null;
+      districtId = row ? (row.DISTRICTID ?? row.districtid ?? null) : null;
+    }
+
+    res.json({
+      success: true,
+      districtId: districtId !== null && districtId !== undefined ? Number(districtId) : null,
+      warehouseId: warehouseId !== null && warehouseId !== undefined ? Number(warehouseId) : null
+    });
   } catch (error) {
     logger.error('Error in getDistrictId controller: ' + error.message);
     res.status(500).json({ success: false, error: error.message });

@@ -185,6 +185,7 @@ app.use('/api/program-indent', require('./routes/programIndentRoutes'));
 app.use('/api/opening-stock', require('./routes/openingStockRoutes'));
 app.use('/api/special-receipt', require('./routes/specialReceiptRoutes'));
 app.use('/api/expiry-voucher', require('./routes/expiryVoucherRoutes'));
+app.use('/api/ocr', require('./routes/ocrRoutes'));
 
 // 404 Handler for unmatched API routes
 app.use((req, res, next) => {

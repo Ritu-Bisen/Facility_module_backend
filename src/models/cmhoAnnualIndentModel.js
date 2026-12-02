@@ -118,12 +118,21 @@ async function getBmoApprovedStatus(districtId, usrFacilityId, finYearId) {
 }
 
 // Fetch facilities list for Approved Indent Report
-async function getReportFacilities(usrFacilityId, isCmho, districtId) {
+async function getReportFacilities(usrFacilityId, isCmho, districtId, isSelfOnly = false) {
   try {
     const facId = Number(usrFacilityId) || 0;
     let query;
     let params;
-    if (isCmho && districtId) {
+    if (isSelfOnly) {
+      query = `
+        SELECT facilityid, facilityname 
+        FROM masfacilities 
+        WHERE facilityid = :facId 
+          AND isactive = 1
+        ORDER BY facilityname
+      `;
+      params = { facId };
+    } else if (isCmho && districtId) {
       query = `
         SELECT facilityid, facilityname 
         FROM masfacilities 
@@ -569,6 +578,253 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
   }
 }
 
+// 3b. Get category aggregate data for ALL drugs in CMHO Approval
+async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId) {
+  try {
+    const distId = Number(districtId) || 0;
+    const fyId = Number(finYearId) || 547;
+    const facId = await resolveCmhoFacilityId(usrFacilityId);
+
+    const query = `
+      SELECT m.itemid AS "itemId",
+             m.itemcode AS "itemCode",
+             m.itemname AS "itemName",
+             ROUND(NVL(SUM(cmhoapprovedqty), 0), 0) AS "cmhoApprovedQty",
+             ROUND(NVL(SUM(BMOapr), 0), 0) AS "bmoApr",
+             ROUND(NVL(SUM(BMOCunsomeQty), 0), 0) AS "bmoConsumeQty",
+             ROUND(NVL(SUM(BMOCURRENTSTOCK), 0), 0) AS "bmoCurrentStock",
+             ROUND(NVL(SUM(DHSapr), 0), 0) AS "dhsApr",
+             ROUND(NVL(SUM(DHSCunsomeQty), 0), 0) AS "dhsConsumeQty",
+             ROUND(NVL(SUM(DHSCURRENTSTOCK), 0), 0) AS "dhsCurrentStock",
+             ROUND(NVL(SUM(CMHOapr), 0), 0) AS "cmhoApr",
+             ROUND(NVL(SUM(CMHOCunsomeQty), 0), 0) AS "cmhoConsumeQty",
+             ROUND(NVL(SUM(CMHOCURRENTSTOCK), 0), 0) AS "cmhoCurrentStock",
+             ROUND(NVL(SUM(CHapr), 0), 0) AS "chApr",
+             ROUND(NVL(SUM(CHCunsomeQty), 0), 0) AS "chConsumeQty",
+             ROUND(NVL(SUM(CHCURRENTSTOCK), 0), 0) AS "chCurrentStock",
+             ROUND(NVL(SUM(UPHCapr), 0), 0) AS "uphcApr",
+             ROUND(NVL(SUM(UPHCCunsomeQty), 0), 0) AS "uphcConsumeQty",
+             ROUND(NVL(SUM(UPHCCURRENTSTOCK), 0), 0) AS "uphcCurrentStock",
+             ROUND(NVL(SUM(UHWCapr), 0), 0) AS "uhwcApr",
+             ROUND(NVL(SUM(UHWCCunsomeQty), 0), 0) AS "uhwcConsumeQty",
+             ROUND(NVL(SUM(UHWCCURRENTSTOCK), 0), 0) AS "uhwcCurrentStock",
+             MAX(NVL(rem.remarks, '')) AS "remarks"
+      FROM (
+        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+               NVL(SUM(a.BMOApprovedQty),0) BMOapr,
+               NVL(SUM(a.PROJECTEDCONSUMPTION),0) BMOCunsomeQty,
+               NVL(SUM(a.CURRENTSTOCK),0) BMOCURRENTSTOCK,
+               0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
+               0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
+               0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK,
+               0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+               0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
+        FROM Anualindent a
+        INNER JOIN masAnualindent ai ON ai.indentid=a.indentid
+        INNER JOIN masfacilities mf ON mf.facilityid=a.facilityid
+        INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid
+        WHERE ai.chcapprove='C' AND mf.districtid = :distId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (356,358)
+        GROUP BY a.itemid
+
+        UNION ALL
+
+        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+               0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
+               NVL(SUM(a.FACILITYINDENTQTY),0) DHSapr,
+               NVL(SUM(a.PROJECTEDCONSUMPTION),0) DHSCunsomeQty,
+               NVL(SUM(a.CURRENTSTOCK),0) DHSCURRENTSTOCK,
+               0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
+               0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK,
+               0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+               0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
+        FROM Anualindent a
+        INNER JOIN masfacilities mf ON mf.facilityid=a.facilityid
+        INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid
+        WHERE a.status='C' AND mf.districtid = :distId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (352)
+        GROUP BY a.itemid
+
+        UNION ALL
+
+        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+               0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
+               0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
+               NVL(SUM(a.FACILITYINDENTQTY),0) CMHOapr,
+               NVL(SUM(a.PROJECTEDCONSUMPTION),0) CMHOCunsomeQty,
+               NVL(SUM(a.CURRENTSTOCK),0) CMHOCURRENTSTOCK,
+               0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK,
+               0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+               0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
+        FROM Anualindent a
+        INNER JOIN masfacilities mf ON mf.facilityid=a.facilityid
+        INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid
+        WHERE a.status='C' AND mf.districtid = :distId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (353)
+        GROUP BY a.itemid
+
+        UNION ALL
+
+        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+               0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
+               0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
+               0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
+               NVL(SUM(a.FACILITYINDENTQTY),0) CHapr,
+               NVL(SUM(a.PROJECTEDCONSUMPTION),0) CHCunsomeQty,
+               NVL(SUM(a.CURRENTSTOCK),0) CHCURRENTSTOCK,
+               0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+               0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
+        FROM Anualindent a
+        INNER JOIN masfacilities mf ON mf.facilityid=a.facilityid
+        INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid
+        WHERE a.status='C' AND mf.districtid = :distId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (365)
+        GROUP BY a.itemid
+
+        UNION ALL
+
+        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+               0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
+               0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
+               0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
+               0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK,
+               NVL(SUM(a.FACILITYINDENTQTY),0) UPHCapr,
+               NVL(SUM(a.PROJECTEDCONSUMPTION),0) UPHCCunsomeQty,
+               NVL(SUM(a.CURRENTSTOCK),0) UPHCCURRENTSTOCK,
+               0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
+        FROM Anualindent a
+        INNER JOIN masfacilities mf ON mf.facilityid=a.facilityid
+        INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid
+        WHERE a.status='C' AND mf.districtid = :distId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (369)
+        GROUP BY a.itemid
+
+        UNION ALL
+
+        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+               0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
+               0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
+               0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
+               0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK,
+               0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+               NVL(SUM(a.FACILITYINDENTQTY),0) UHWCapr,
+               NVL(SUM(a.PROJECTEDCONSUMPTION),0) UHWCCunsomeQty,
+               NVL(SUM(a.CURRENTSTOCK),0) UHWCCURRENTSTOCK
+        FROM Anualindent a
+        INNER JOIN masfacilities mf ON mf.facilityid=a.facilityid
+        INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid
+        WHERE a.status='C' AND mf.districtid = :distId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (381)
+        GROUP BY a.itemid
+      ) x
+      INNER JOIN masitems m ON m.itemid = x.itemid
+      LEFT OUTER JOIN (
+        SELECT itemid, MAX(NVL(remarks, '')) AS remarks
+        FROM annualindentremark
+        WHERE accyrsetid = :fyId AND facilityid = :facId
+        GROUP BY itemid
+      ) rem ON rem.itemid = m.itemid
+      GROUP BY m.itemid, m.itemcode, m.itemname
+      ORDER BY (m.itemcode || '-' || m.itemname)
+    `;
+
+    const result = await db.execute(query, { distId, fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return (result.rows || []).map((row) => ({
+      itemId: row.itemId || row.ITEMID,
+      itemCode: row.itemCode || row.ITEMCODE || '',
+      itemName: row.itemName || row.ITEMNAME || '',
+      categoryData: {
+        bmoApr: Number(row.bmoApr || 0),
+        bmoConsumeQty: Number(row.bmoConsumeQty || 0),
+        bmoCurrentStock: Number(row.bmoCurrentStock || 0),
+        uphcApr: Number(row.uphcApr || 0),
+        uphcConsumeQty: Number(row.uphcConsumeQty || 0),
+        uphcCurrentStock: Number(row.uphcCurrentStock || 0),
+        dhsApr: Number(row.dhsApr || 0),
+        dhsConsumeQty: Number(row.dhsConsumeQty || 0),
+        dhsCurrentStock: Number(row.dhsCurrentStock || 0),
+        cmhoApr: Number(row.cmhoApr || 0),
+        cmhoConsumeQty: Number(row.cmhoConsumeQty || 0),
+        cmhoCurrentStock: Number(row.cmhoCurrentStock || 0),
+        chApr: Number(row.chApr || 0),
+        chConsumeQty: Number(row.chConsumeQty || 0),
+        chCurrentStock: Number(row.chCurrentStock || 0),
+        uhwcApr: Number(row.uhwcApr || 0),
+        uhwcConsumeQty: Number(row.uhwcConsumeQty || 0),
+        uhwcCurrentStock: Number(row.uhwcCurrentStock || 0),
+        cmhoApprovedQty: Number(row.cmhoApprovedQty || 0),
+        remarks: row.remarks || ''
+      }
+    }));
+  } catch (error) {
+    console.error('Error in getCmhoAllItemsApprovalData:', error);
+    throw error;
+  }
+}
+
+// 4. Core helper to save CMHO Approved Quantity for an Item
+async function approveCmhoItemCore(distId, fyId, itmId, facId, approveQty, remarks) {
+  const mApproveQty = Number(approveQty) || 0;
+
+  // Fetch only forwarded/approved rows matching PopulateData eligibility
+  const strQuery1 = `
+    SELECT a.anualindentid, a.facilityid, 
+           NVL(a.facilityindentqty,0) AS facilityindentqty, 
+           NVL(a.bmoapprovedqty,0) AS bmoapprovedqty, 
+           mf.facilitytypeid 
+    FROM anualindent a 
+    INNER JOIN masAnualindent ai ON ai.indentid = a.indentid
+    INNER JOIN masfacilities mf ON mf.facilityid = a.facilityid   
+    WHERE a.accyrsetid = :fyId 
+      AND a.itemid = :itmId 
+      AND mf.districtid = :distId
+      AND (
+        (mf.facilitytypeid IN (356, 358) AND ai.chcapprove = 'C')
+        OR (mf.facilitytypeid IN (352, 353, 365, 369, 381) AND a.status = 'C')
+      )
+  `;
+
+  const dt = await db.execute(strQuery1, { fyId, itmId, distId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+  const rows = dt.rows || [];
+
+  if (rows.length > 0) {
+    let totalIndentQty = 0;
+    for (const r of rows) {
+      const ftId = String(r.FACILITYTYPEID || r.facilitytypeid);
+      if (ftId === '358' || ftId === '356') {
+        totalIndentQty += Number(r.BMOAPPROVEDQTY || r.bmoapprovedqty || 0);
+      } else {
+        totalIndentQty += Number(r.FACILITYINDENTQTY || r.facilityindentqty || 0);
+      }
+    }
+
+    for (const r of rows) {
+      const ftId = String(r.FACILITYTYPEID || r.facilitytypeid);
+      const anualIndentId = r.ANUALINDENTID || r.anualindentid;
+      const baseQty = (ftId === '358' || ftId === '356')
+        ? Number(r.BMOAPPROVEDQTY || r.bmoapprovedqty || 0)
+        : Number(r.FACILITYINDENTQTY || r.facilityindentqty || 0);
+
+      const allocatedQty = totalIndentQty > 0
+        ? Math.round((baseQty * mApproveQty) / totalIndentQty)
+        : 0;
+
+      const updateSql = `
+        UPDATE anualindent 
+        SET cmhoapprovedqty = :allocatedQty, cmhoaprstatus = 'C' 
+        WHERE anualindentid = :anualIndentId
+      `;
+      await db.execute(updateSql, { allocatedQty, anualIndentId }, { autoCommit: true });
+    }
+
+    const delRemSql = `DELETE FROM annualindentremark WHERE accyrsetid = :fyId AND itemid = :itmId AND facilityid = :facId`;
+    await db.execute(delRemSql, { fyId, itmId, facId }, { autoCommit: true }).catch(() => null);
+
+    const cleanRemarks = remarks !== undefined && remarks !== null ? String(remarks).trim() : '';
+    const insRemSql = `
+      INSERT INTO annualindentremark (itemid, facilityid, remarks, accyrsetid) 
+      VALUES (:itmId, :facId, :remarks, :fyId)
+    `;
+    await db.execute(insRemSql, { itmId, facId, remarks: cleanRemarks || null, fyId }, { autoCommit: true }).catch(() => null);
+  }
+
+  return rows.length;
+}
+
 // 4. Save CMHO Approved Quantity for an Item (proportionately distributes across district facilities)
 async function approveCmhoItem(districtId, finYearId, itemId, usrFacilityId, approveQty, remarks) {
   try {
@@ -576,73 +832,32 @@ async function approveCmhoItem(districtId, finYearId, itemId, usrFacilityId, app
     const fyId = Number(finYearId) || 547;
     const itmId = Number(itemId) || 0;
     const facId = await resolveCmhoFacilityId(usrFacilityId);
-    const mApproveQty = Number(approveQty) || 0;
-
-    // Fetch only forwarded/approved rows matching PopulateData eligibility
-    const strQuery1 = `
-      SELECT a.anualindentid, a.facilityid, 
-             NVL(a.facilityindentqty,0) AS facilityindentqty, 
-             NVL(a.bmoapprovedqty,0) AS bmoapprovedqty, 
-             mf.facilitytypeid 
-      FROM anualindent a 
-      INNER JOIN masAnualindent ai ON ai.indentid = a.indentid
-      INNER JOIN masfacilities mf ON mf.facilityid = a.facilityid   
-      WHERE a.accyrsetid = :fyId 
-        AND a.itemid = :itmId 
-        AND mf.districtid = :distId
-        AND (
-          (mf.facilitytypeid IN (356, 358) AND ai.chcapprove = 'C')
-          OR (mf.facilitytypeid IN (352, 353, 365, 369, 381) AND a.status = 'C')
-        )
-    `;
-
-    const dt = await db.execute(strQuery1, { fyId, itmId, distId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    const rows = dt.rows || [];
-
-    if (rows.length > 0) {
-      let totalIndentQty = 0;
-      for (const r of rows) {
-        const ftId = String(r.FACILITYTYPEID || r.facilitytypeid);
-        if (ftId === '358' || ftId === '356') {
-          totalIndentQty += Number(r.BMOAPPROVEDQTY || r.bmoapprovedqty || 0);
-        } else {
-          totalIndentQty += Number(r.FACILITYINDENTQTY || r.facilityindentqty || 0);
-        }
-      }
-
-      for (const r of rows) {
-        const ftId = String(r.FACILITYTYPEID || r.facilitytypeid);
-        const anualIndentId = r.ANUALINDENTID || r.anualindentid;
-        const baseQty = (ftId === '358' || ftId === '356')
-          ? Number(r.BMOAPPROVEDQTY || r.bmoapprovedqty || 0)
-          : Number(r.FACILITYINDENTQTY || r.facilityindentqty || 0);
-
-        const allocatedQty = totalIndentQty > 0
-          ? Math.round((baseQty * mApproveQty) / totalIndentQty)
-          : 0;
-
-        const updateSql = `
-          UPDATE anualindent 
-          SET cmhoapprovedqty = :allocatedQty, cmhoaprstatus = 'C' 
-          WHERE anualindentid = :anualIndentId
-        `;
-        await db.execute(updateSql, { allocatedQty, anualIndentId }, { autoCommit: true });
-      }
-
-      const delRemSql = `DELETE FROM annualindentremark WHERE accyrsetid = :fyId AND itemid = :itmId AND facilityid = :facId`;
-      await db.execute(delRemSql, { fyId, itmId, facId }, { autoCommit: true }).catch(() => null);
-
-      const cleanRemarks = remarks !== undefined && remarks !== null ? String(remarks).trim() : '';
-      const insRemSql = `
-        INSERT INTO annualindentremark (itemid, facilityid, remarks, accyrsetid) 
-        VALUES (:itmId, :facId, :remarks, :fyId)
-      `;
-      await db.execute(insRemSql, { itmId, facId, remarks: cleanRemarks || null, fyId }, { autoCommit: true }).catch(() => null);
-    }
-
-    return { success: true, count: rows.length };
+    const count = await approveCmhoItemCore(distId, fyId, itmId, facId, approveQty, remarks);
+    return { success: true, count };
   } catch (error) {
     console.error('Error approving CMHO item:', error);
+    throw error;
+  }
+}
+
+// 4b. Bulk Save CMHO Approved Quantities for multiple selected items
+async function approveCmhoItemsBulk(districtId, finYearId, usrFacilityId, items) {
+  try {
+    const distId = Number(districtId) || 0;
+    const fyId = Number(finYearId) || 547;
+    const facId = await resolveCmhoFacilityId(usrFacilityId);
+    let savedCount = 0;
+
+    for (const item of items) {
+      const itmId = Number(item.itemId) || 0;
+      if (itmId <= 0) continue;
+      await approveCmhoItemCore(distId, fyId, itmId, facId, item.approveQty, item.remarks);
+      savedCount++;
+    }
+
+    return { success: true, savedCount };
+  } catch (error) {
+    console.error('Error bulk approving CMHO items:', error);
     throw error;
   }
 }
@@ -941,7 +1156,9 @@ module.exports = {
   getCmhoApprovalOverview,
   getCmhoDrugs,
   getCmhoItemApprovalData,
+  getCmhoAllItemsApprovalData,
   approveCmhoItem,
+  approveCmhoItemsBulk,
   getCmhoDispatchDetails,
   saveCmhoDispatchDetails,
   freezeCmhoApproval,
