@@ -27,15 +27,15 @@ async function getBudgetDetails(facilityId, budgetId) {
   
   const result = await db.execute(sql, binds, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
   return result.rows.map(r => ({
-    budgetName: r.BUDGETNAME || r.budgetname,
-    detailId: r.DETAILID || r.detailid,
-    lpBudgetId: r.LPBUDGETID || r.lpbudgetid,
-    headCode: r.HEADCODE || r.headcode,
-    headDetails: r.HEADDETAILS || r.headdetails,
-    recvFund: r.RECVFUND || r.recvfund,
-    recvDate: r.RECVDATE || r.recvdate,
-    facilityId: r.FACILITYID || r.facilityid,
-    remarks: r.REMARKS || r.Remarks || r.remarks
+    budgetName: r.BUDGETNAME ?? r.budgetname,
+    detailId: r.DETAILID ?? r.detailid,
+    lpBudgetId: r.LPBUDGETID ?? r.lpbudgetid,
+    headCode: r.HEADCODE ?? r.headcode,
+    headDetails: r.HEADDETAILS ?? r.headdetails,
+    recvFund: r.RECVFUND ?? r.recvfund,
+    recvDate: r.RECVDATE ?? r.recvdate,
+    facilityId: r.FACILITYID ?? r.facilityid,
+    remarks: r.REMARKS ?? r.Remarks ?? r.remarks
   }));
 }
 
@@ -52,7 +52,7 @@ async function addBudgetDetail(data, facilityId) {
     lpBudgetId: data.lpBudgetId,
     headCode: data.headCode || null,
     headDetails: data.headDetails || null,
-    recvFund: data.recvFund || 0,
+    recvFund: data.recvFund ?? 0,
     recvDate: data.recvDate,
     remarks: data.remarks || null,
     facilityId: facilityId
@@ -121,7 +121,9 @@ async function createSupplier(data, facilityId) {
   
   const count = checkRes.rows[0].CNT || checkRes.rows[0].cnt;
   if (count > 0) {
-    throw new Error('Duplicate Supplier Code or Name found.');
+    const err = new Error('Duplicate Supplier Code or Name found.');
+    err.statusCode = 400;
+    throw err;
   }
 
   // Generate code if empty
@@ -168,7 +170,9 @@ async function updateSupplier(supplierId, data, facilityId) {
   
   const count = checkRes.rows[0].CNT || checkRes.rows[0].cnt;
   if (count > 0) {
-    throw new Error('Duplicate Supplier Code or Name found.');
+    const err = new Error('Duplicate Supplier Code or Name found.');
+    err.statusCode = 400;
+    throw err;
   }
 
   const sql = `
@@ -192,7 +196,16 @@ async function updateSupplier(supplierId, data, facilityId) {
 
 async function deleteSupplier(supplierId) {
   const sql = `DELETE FROM LPMasSuppliers WHERE LPSupplierID = :supplierId`;
-  await db.execute(sql, { supplierId }, { autoCommit: true });
+  try {
+    await db.execute(sql, { supplierId }, { autoCommit: true });
+  } catch (err) {
+    if (err.errorNum === 2292 || /ORA-02292/i.test(err.message)) {
+      const fkErr = new Error('Cannot delete supplier because it is referenced by existing contracts or orders.');
+      fkErr.statusCode = 400;
+      throw fkErr;
+    }
+    throw err;
+  }
 }
 
 async function getSupplyOrders(facilityId, finYearId, status) {
@@ -446,6 +459,9 @@ async function getSupplyOrderEditDetails(poNoId) {
   const itemSql = `
     SELECT 
       a.OrderItemID,
+      a.ItemID as "itemId",
+      a.LPItemID as "lpItemId",
+      a.NOCID as "nocId",
       i.ItemCode as "joinedItemCode",
       i.ItemName as "joinedItemName",
       i.STRENGTH1 as "joinedStrength",
@@ -464,16 +480,19 @@ async function getSupplyOrderEditDetails(poNoId) {
   const itemResult = await db.execute(itemSql, { poNoId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
   
   const items = itemResult.rows.map(r => ({
-    orderItemId: r.ORDERITEMID || r.orderitemid,
+    orderItemId: r.ORDERITEMID ?? r.orderitemid,
+    itemId: r.itemId ?? r.ITEMID ?? null,
+    lpItemId: r.lpItemId ?? r.LPITEMID ?? null,
+    nocId: r.nocId ?? r.NOCID ?? null,
     itemName: r.joinedItemName || r.JOINEDITEMNAME,
     drugCode: r.joinedItemCode || r.JOINEDITEMCODE,
     strength: r.joinedStrength || r.JOINEDSTRENGTH,
     sku: r.joinedSku || r.JOINEDSKU,
     itemType: r.joinedType || r.JOINEDTYPE,
     packQty: r.joinedPackQty || r.JOINEDPACKQTY,
-    orderQty: r.ABSQTY || r.absqty,
-    unitPrice: r.SINGLEUNITPRICE || r.singleunitprice,
-    amount: r.ITEMVALUE || r.itemvalue,
+    orderQty: r.ABSQTY ?? r.absqty,
+    unitPrice: r.SINGLEUNITPRICE ?? r.singleunitprice,
+    amount: r.ITEMVALUE ?? r.itemvalue,
     nocDetail: r.joinedNocNumber || r.JOINEDNOCNUMBER
   }));
 
@@ -944,7 +963,18 @@ async function getReceiptItems(receiptId, poNoId, facilityId) {
 
 async function saveReceiptItems(receiptId, items) {
   for (let item of items) {
-    if (!item.receiptItemId && item.receiptAbsQty > 0) {
+    const rawQty = item.receiptAbsQty;
+    if (rawQty === '' || rawQty === null || rawQty === undefined) {
+      continue;
+    }
+    const qty = Number(rawQty);
+    if (!Number.isInteger(qty) || qty < 0) {
+      const err = new Error('Receipt quantity must be a non-negative whole number.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    if (!item.receiptItemId && qty > 0) {
       // Insert
       const seqSql = `SELECT NVL(MAX(FacReceiptItemID),0)+1 as ID FROM tbfacilityreceiptItems`;
       const seqRes = await db.execute(seqSql, {}, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
@@ -962,9 +992,9 @@ async function saveReceiptItems(receiptId, items) {
         receiptId,
         orderItemId: item.orderItemId,
         itemId: item.itemId || item.lpItemId,
-        qty: item.receiptAbsQty
+        qty
       }, { autoCommit: true });
-    } else if (item.receiptItemId && item.receiptAbsQty > 0) {
+    } else if (item.receiptItemId && qty > 0) {
       // Update
       const sql = `
         UPDATE tbfacilityreceiptItems SET
@@ -972,10 +1002,21 @@ async function saveReceiptItems(receiptId, items) {
         WHERE FacReceiptItemID = :receiptItemId
       `;
       await db.execute(sql, {
-        qty: item.receiptAbsQty,
+        qty,
         receiptItemId: item.receiptItemId
       }, { autoCommit: true });
-    } else if (item.receiptItemId && item.receiptAbsQty == 0) {
+    } else if (item.receiptItemId && qty === 0) {
+      const batchChk = await db.execute(
+        `SELECT COUNT(1) AS CNT FROM tbfacilityreceiptbatches WHERE FacReceiptItemID = :receiptItemId`,
+        { receiptItemId: item.receiptItemId },
+        { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 }
+      );
+      const cnt = Number(batchChk.rows[0]?.CNT ?? batchChk.rows[0]?.cnt ?? 0);
+      if (cnt > 0) {
+        const err = new Error('Cannot set quantity to 0 while batches exist for this item. Please delete its batches first.');
+        err.statusCode = 400;
+        throw err;
+      }
       // Delete
       const sql = `DELETE FROM tbfacilityreceiptItems WHERE FacReceiptItemID = :receiptItemId`;
       await db.execute(sql, { receiptItemId: item.receiptItemId }, { autoCommit: true });
@@ -1056,7 +1097,7 @@ async function saveReceiptBatch(batchData) {
       receiptItemId: batchData.receiptItemId,
       itemId: batchData.itemId,
       batchNo: batchData.batchNo,
-      stockLocation: batchData.stockLocation,
+      stockLocation: batchData.stockLocation || null,
       mfgDate: batchData.mfgDate,
       expDate: batchData.expDate,
       qty: batchData.qty
@@ -1073,7 +1114,7 @@ async function saveReceiptBatch(batchData) {
     `;
     await db.execute(sql, {
       batchNo: batchData.batchNo,
-      stockLocation: batchData.stockLocation,
+      stockLocation: batchData.stockLocation || null,
       mfgDate: batchData.mfgDate,
       expDate: batchData.expDate,
       qty: batchData.qty,
@@ -1088,33 +1129,39 @@ async function deleteReceiptBatch(inwNo) {
 }
 
 async function completeReceipt(receiptId, facilityId) {
-  // Validate Item Batch Totals
+  // Validate Item Batch Totals without Cartesian multiplication
   const chkSql = `
     SELECT 
-      SUM(NVL(i.AbsrQty,0)) as "itemQty", 
-      SUM(NVL(b.AbsRQty,0)) as "batchQty"
-    FROM tbfacilityreceiptitems i
-    LEFT JOIN tbfacilityreceiptbatches b ON b.FacReceiptItemID = i.FacReceiptItemID
-    WHERE i.FacReceiptID = :receiptId
+      (SELECT NVL(SUM(i.AbsrQty), 0) FROM tbfacilityreceiptitems i WHERE i.FacReceiptID = :receiptId) as "itemQty",
+      (SELECT NVL(SUM(b.AbsRQty), 0) FROM tbfacilityreceiptbatches b INNER JOIN tbfacilityreceiptitems i ON i.FacReceiptItemID = b.FacReceiptItemID WHERE i.FacReceiptID = :receiptId) as "batchQty"
+    FROM DUAL
   `;
   const chkRes = await db.execute(chkSql, { receiptId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
-  const itemQty = chkRes.rows[0].itemQty || chkRes.rows[0].ITEMQTY;
-  const batchQty = chkRes.rows[0].batchQty || chkRes.rows[0].BATCHQTY;
+  const row0 = chkRes.rows[0] || {};
+  const itemQty = Number(row0.itemQty ?? row0.ITEMQTY ?? 0);
+  const batchQty = Number(row0.batchQty ?? row0.BATCHQTY ?? 0);
 
   if (itemQty === 0 || itemQty !== batchQty) {
-    throw new Error('Total batch quantity must match item receipt quantity.');
+    const err = new Error('Total batch quantity must match item receipt quantity.');
+    err.statusCode = 400;
+    throw err;
   }
 
   // Generate MRC
   const mrcSql = `
     SELECT b.FacilityCode as "facCode", 
-           LPAD(NVL(MAX(TO_NUMBER(SUBSTR(a.MRCNumber, 8, 5))), 0) + 1, 5, '0') as "slno"
+           LPAD(NVL(MAX(CASE WHEN a.MRCNumber LIKE 'LP-%' AND REGEXP_LIKE(SUBSTR(a.MRCNumber, 8, 5), '^\\d+$') THEN TO_NUMBER(SUBSTR(a.MRCNumber, 8, 5)) END), 0) + 1, 5, '0') as "slno"
     FROM masfacilities b
     LEFT JOIN tbfacilityreceipts a ON a.FacilityID = b.FacilityID
     WHERE b.FacilityID = :facilityId
     GROUP BY b.FacilityCode
   `;
   const mrcRes = await db.execute(mrcSql, { facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+  if (!mrcRes.rows || mrcRes.rows.length === 0) {
+    const err = new Error('Facility not found for MRC generation.');
+    err.statusCode = 400;
+    throw err;
+  }
   const facCode = mrcRes.rows[0].facCode || mrcRes.rows[0].FACCODE;
   const slno = mrcRes.rows[0].slno || mrcRes.rows[0].SLNO;
   const mrcNumber = `LP-${facCode}${slno}`;
@@ -1133,12 +1180,12 @@ async function completeReceipt(receiptId, facilityId) {
 async function completeSupplyOrder(poNoId, dispatchNo, dispatchDate) {
   let dateStr = null;
   if (dispatchDate) {
-    const d = new Date(dispatchDate);
-    if (!isNaN(d)) {
-      const day = String(d.getDate()).padStart(2, '0');
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const year = d.getFullYear();
-      dateStr = `${day}-${month}-${year}`;
+    const str = String(dispatchDate).trim();
+    if (/^\d{2}-\d{2}-\d{4}$/.test(str)) {
+      dateStr = str;
+    } else if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      const [y, m, d] = str.split('-');
+      dateStr = `${d}-${m}-${y}`;
     }
   }
 
@@ -1205,7 +1252,7 @@ async function getNocDetails(facilityId, itemId) {
     where mn.status='C' 
       and mn.facilityid= :facilityId
       and (
-        (case when ft.hodid=2 and mn.nocdate>'01-SEP-2024' then
+        (case when ft.hodid=2 and mn.nocdate>TO_DATE('01-SEP-2024', 'DD-MON-YYYY') then
           case when nvl(i.IsCGMSCAPR,'NA') ='Y' then 'Y' 
           else 
             case when nvl(i.IsCGMSCAPR,'NA')='N' then 'N' 
@@ -1252,7 +1299,7 @@ async function getNocBalance(nocId, itemId) {
       and i.nocid= :nocId
       and m.itemid= :itemId
       and (
-        (case when ft.hodid=2 and mn.nocdate>'01-SEP-2024' then
+        (case when ft.hodid=2 and mn.nocdate>TO_DATE('01-SEP-2024', 'DD-MON-YYYY') then
           case when nvl(i.IsCGMSCAPR,'NA') ='Y' then 'Y' 
           else 
             case when nvl(i.IsCGMSCAPR,'NA')='N' then 'N' 
@@ -1269,9 +1316,9 @@ async function getNocBalance(nocId, itemId) {
   if (result.rows && result.rows.length > 0) {
     const r = result.rows[0];
     return {
-      approvedqty: r.approvedqty || r.APPROVEDQTY,
-      poqty: r.poqty || r.POQTY,
-      balQyy: r.BalQyy || r.BALQYY
+      approvedqty: r.approvedqty ?? r.APPROVEDQTY ?? 0,
+      poqty: r.poqty ?? r.POQTY ?? 0,
+      balQyy: r.BalQyy ?? r.BALQYY ?? 0
     };
   }
   return null;
@@ -1329,7 +1376,7 @@ async function getNocSummaryReport(accyrsetid, facilityId) {
               when 23487 = :mFacid then ind.dental_rpr 
               else 0 end) indentqty
       , mni.approvedqty NocQty
-      , nvl(so.absqty,0) poQTY, nvl(so.povalue,0) as povalue, so.receiptqty, nvl(so.recvalue,0) as recvalue, nvl(m.unitcount,1) as unit, mic.categoryname, m.categoryid
+      , nvl(so.absqty,0) poQTY, nvl(so.povalue,0) as povalue, so.receiptqty, nvl(so.recvalue,0) as recvalue, (case when nvl(m.unitcount, 1) <= 0 then 1 else nvl(m.unitcount, 1) end) as unit, mic.categoryname, m.categoryid
       from mascgmscnoc mn
       inner join mascgmscnocitems mni on mni.nocid=mn.nocid
       inner join masitems m on m.itemid=mni.itemid
@@ -1427,14 +1474,18 @@ async function getItemCategories() {
 }
 
 async function getPoAgainstNocReport(facilityId, categoryId, fromDate, toDate) {
+  const binds = { facilityId };
   let whCat = '';
   if (categoryId && categoryId !== '0') {
-    whCat = ` and m.categoryid = ${Number(categoryId)} `;
+    whCat = ` and m.categoryid = :categoryId `;
+    binds.categoryId = Number(categoryId);
   }
 
   let dateFilter = '';
   if (fromDate && toDate) {
-    dateFilter = ` and mn.nocdate between to_date('${fromDate}', 'dd-mm-yyyy') and to_date('${toDate}', 'dd-mm-yyyy') `;
+    dateFilter = ` and mn.nocdate between to_date(:fromDate, 'dd-mm-yyyy') and to_date(:toDate, 'dd-mm-yyyy') `;
+    binds.fromDate = fromDate;
+    binds.toDate = toDate;
   }
 
   const sql = `
@@ -1488,7 +1539,7 @@ async function getPoAgainstNocReport(facilityId, categoryId, fromDate, toDate) {
 
   let rows = [];
   try {
-    const result = await db.execute(sql, { facilityId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+    const result = await db.execute(sql, binds, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
     if (result.rows && result.rows.length > 0) {
       rows = result.rows.map(r => ({
         categoryid: r.CATEGORYID || r.categoryid,

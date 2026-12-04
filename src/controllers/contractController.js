@@ -44,7 +44,8 @@ async function getTendersList(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching tenders list:', err);
-    res.status(500).json({ error: 'Failed to fetch tenders list' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch tenders list' });
   }
 }
 
@@ -66,7 +67,8 @@ async function createTender(req, res) {
     res.json({ success: true, message: 'Tender created successfully' });
   } catch (err) {
     console.error('Error creating tender:', err);
-    res.status(500).json({ error: 'Failed to create tender' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to create tender' });
   }
 }
 
@@ -77,7 +79,8 @@ async function updateTender(req, res) {
     res.json({ success: true, message: 'Tender updated successfully' });
   } catch (err) {
     console.error('Error updating tender:', err);
-    res.status(500).json({ error: 'Failed to update tender' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to update tender' });
   }
 }
 
@@ -88,7 +91,8 @@ async function deleteTender(req, res) {
     res.json({ success: true, message: 'Tender deleted successfully' });
   } catch (err) {
     console.error('Error deleting tender:', err);
-    res.status(500).json({ error: 'Failed to delete tender' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to delete tender' });
   }
 }
 
@@ -101,7 +105,8 @@ async function getContractById(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching contract by ID:', err);
-    res.status(500).json({ error: 'Failed to fetch contract' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch contract' });
   }
 }
 
@@ -118,7 +123,8 @@ async function getContractsForSO(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching contracts for SO:', err);
-    res.status(500).json({ error: 'Failed to fetch contracts' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch contracts' });
   }
 }
 
@@ -129,7 +135,8 @@ async function createContract(req, res) {
     res.json({ success: true, contractId, message: 'Contract created successfully' });
   } catch (err) {
     console.error('Error creating contract:', err);
-    res.status(500).json({ error: 'Failed to create contract' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to create contract' });
   }
 }
 
@@ -141,7 +148,8 @@ async function updateContract(req, res) {
     res.json({ success: true, message: 'Contract updated successfully' });
   } catch (err) {
     console.error('Error updating contract:', err);
-    res.status(500).json({ error: 'Failed to update contract' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to update contract' });
   }
 }
 
@@ -152,7 +160,8 @@ async function getContractItems(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching contract items:', err);
-    res.status(500).json({ error: 'Failed to fetch contract items' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch contract items' });
   }
 }
 
@@ -163,7 +172,8 @@ async function addContractItem(req, res) {
     res.json({ success: true, message: 'Item added successfully' });
   } catch (err) {
     console.error('Error adding contract item:', err);
-    res.status(500).json({ error: 'Failed to add contract item' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to add contract item' });
   }
 }
 
@@ -174,7 +184,8 @@ async function deleteContractItem(req, res) {
     res.json({ success: true, message: 'Item deleted successfully' });
   } catch (err) {
     console.error('Error deleting contract item:', err);
-    res.status(500).json({ error: 'Failed to delete contract item' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to delete contract item' });
   }
 }
 
@@ -185,7 +196,8 @@ async function updateContractItem(req, res) {
     res.json({ success: true, message: 'Item updated successfully' });
   } catch (err) {
     console.error('Error updating contract item:', err);
-    res.status(500).json({ error: 'Failed to update contract item' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to update contract item' });
   }
 }
 
@@ -197,7 +209,8 @@ async function completeContract(req, res) {
     res.json({ success: true, message: 'Contract completed successfully' });
   } catch (err) {
     console.error('Error completing contract:', err);
-    res.status(500).json({ error: 'Failed to complete contract' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to complete contract' });
   }
 }
 
@@ -209,7 +222,8 @@ async function amendContract(req, res) {
     res.json({ success: true, message: 'Contract amendment initiated successfully' });
   } catch (err) {
     console.error('Error amending contract:', err);
-    res.status(500).json({ error: 'Failed to initiate contract amendment' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to initiate contract amendment' });
   }
 }
 

@@ -61,7 +61,8 @@ async function saveLocalItem(req, res) {
     res.json({ message: 'Saved successfully' });
   } catch (error) {
     console.error(error);
-    res.status(400).json({ error: error.message || 'Failed to save local item' });
+    const status = error.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? error.message : 'Failed to save local item' });
   }
 }
 
@@ -71,7 +72,8 @@ async function deleteLocalItem(req, res) {
     res.json({ message: 'Deleted successfully' });
   } catch (error) {
     console.error(error);
-    res.status(400).json({ error: error.message || 'Failed to delete local item' });
+    const status = error.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? error.message : 'Failed to delete local item' });
   }
 }
 

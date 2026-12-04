@@ -42,12 +42,12 @@ async function getEdlItemDetails(itemCode) {
     itemCode: row.ITEMCODE || row.itemcode,
     itemName: row.ITEMNAME || row.itemname,
     unit: row.UNIT || row.unit,
-    categoryId: row.CATEGORYID || row.categoryid,
-    itemTypeId: row.ITEMTYPEID || row.itemtypeid,
+    categoryId: row.CATEGORYID ?? row.categoryid,
+    itemTypeId: row.ITEMTYPEID ?? row.itemtypeid,
     strength: row.STRENGTH1 || row.strength1,
-    packQty: row.PCK || row.pck,
-    unitCount: row.UNITCOUNT || row.unitcount,
-    multiple: row.MULTIPLE || row.multiple
+    packQty: row.PCK ?? row.pck,
+    unitCount: row.UNITCOUNT ?? row.unitcount,
+    multiple: row.MULTIPLE ?? row.multiple
   };
 }
 
@@ -75,28 +75,34 @@ async function getLocalItems(categoryId) {
 
   const result = await db.execute(query, binds, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
   return result.rows.map(row => ({
-    lpItemId: row.LPITEMID || row.lpitemid,
+    lpItemId: row.LPITEMID ?? row.lpitemid,
     itemCode: row.ITEMCODE || row.itemcode,
     description: row.DESCRIPTION || row.description,
     strength: row.STRENGTH || row.strength,
     sku: row.SKU || row.sku,
-    packSize: row.PACKINGQTY || row.packingqty,
+    packSize: row.PACKINGQTY ?? row.packingqty,
     categoryName: row.CATEGORYNAME || row.categoryname,
-    categoryId: row.CATEGORYID || row.categoryid,
+    categoryId: row.CATEGORYID ?? row.categoryid,
     itemTypeName: row.ITEMTYPENAME || row.itemtypename,
-    itemTypeId: row.ITEMTYPEID || row.itemtypeid,
-    unitCount: row.UNITCOUNT || row.unitcount,
-    multiple: row.MULTIPLE || row.multiple,
+    itemTypeId: row.ITEMTYPEID ?? row.itemtypeid,
+    unitCount: row.UNITCOUNT ?? row.unitcount,
+    multiple: row.MULTIPLE ?? row.multiple,
     deletable: (row.DELETABLE || row.deletable) === 'True',
     edlItemCode: row.EDLITEMCODE || row.edlitemcode
   }));
 }
 
 async function generateNextLpCode() {
-  const query = `select max(substr(itemcode,3,6)) as idt from lpmasitems where edlitemcode is null`;
+  const query = `
+    SELECT MAX(TO_NUMBER(SUBSTR(itemcode, 3))) as idt
+    FROM lpmasitems
+    WHERE edlitemcode IS NULL
+      AND itemcode LIKE 'LP%'
+      AND REGEXP_LIKE(SUBSTR(itemcode, 3), '^\\d+$')
+  `;
   const result = await db.execute(query, {}, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
-  let idt = result.rows.length > 0 ? (result.rows[0].IDT || result.rows[0].idt) : null;
-  if (!idt) {
+  let idt = result.rows.length > 0 ? (result.rows[0].IDT ?? result.rows[0].idt) : null;
+  if (idt == null || isNaN(Number(idt))) {
     return 'LP0001';
   } else {
     let nextId = parseInt(idt, 10) + 1;
@@ -121,7 +127,7 @@ async function checkDuplicate(itemCode, itemName, strength, lpItemId, facilityId
   let query = `
     select lpitemid from LPMasItems 
     where PsaID = :facilityId 
-    and (ItemCode = :itemCode OR (ItemName = :itemName AND Strength = :strength))
+    and (ItemCode = :itemCode OR (ItemName = :itemName AND NVL(TRIM(Strength), ' ') = NVL(TRIM(:strength), ' ')))
   `;
   const binds = { facilityId, itemCode, itemName, strength: strength || '' };
   if (lpItemId) {

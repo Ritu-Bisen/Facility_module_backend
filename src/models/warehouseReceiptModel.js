@@ -150,8 +150,8 @@ async function getReceiptItems(facilityId, receiptId) {
             (SELECT TO_CHAR(MAX(rfb.ExpDate), 'DD-MM-YYYY') FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID) as "expDate", 
             NVL((SELECT SUM(rfb.ShortQty) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID), 0) as "shortQty", 
             ii.indentitemid as "indentItemId",
-            NVL(ii.NEEDED, 0) as "indentQty",
-            (SELECT NVL(SUM(ot.ISSUEQTY), 0) FROM tbOutwards ot WHERE ot.indentitemid = ii.indentitemid) as "whIssueQty"
+            NVL(ii.NEEDED, 0) * NVL(m1.UNITCOUNT, 1) as "indentQty",
+            (SELECT NVL(SUM(ot.ISSUEQTY), 0) * NVL(m1.UNITCOUNT, 1) FROM tbOutwards ot WHERE ot.indentitemid = ii.indentitemid) as "whIssueQty"
         FROM tbFacilityReceipts a
         INNER JOIN tbIndentItems ii on (ii.IndentID = a.IndentID)
         LEFT OUTER JOIN tbFacilityReceiptItems b on (b.FacReceiptID = a.FacReceiptID and b.IndentItemID = ii.IndentItemID)
@@ -181,7 +181,7 @@ async function getReceiptBatches(indentItemId) {
                NVL(rc.locationno,'-') AS "locationno",
                rb.inwno AS "inwNo",
                rb.batchno AS "batchNo",
-               ot.issueqty AS "issueQty",
+               NVL(ot.issueqty, 0) * NVL(mi.unitcount, 1) AS "issueQty",
                TO_CHAR(rb.mfgdate, 'DD/MM/YYYY') AS "mfgDate",
                TO_CHAR(rb.expdate, 'DD/MM/YYYY') AS "expDate",
                ii.itemid AS "itemId",
@@ -474,12 +474,14 @@ async function completeFacilityReceipt(receiptId, facilityId) {
             }
         }
 
-        // Validation 3: Issue Quantity Matches Receipt + Short Quantity
+        // Validation 3: Issue Quantity Matches Receipt + Short Quantity (both in Nos)
         result = await connection.execute(
             `SELECT ri.AbsRQty, ri.ShortQty, 
-             (SELECT SUM(ot.ISSUEQTY) FROM tbOutwards ot 
+             (SELECT NVL(SUM(ot.ISSUEQTY), 0) * NVL(m.UNITCOUNT, 1) FROM tbOutwards ot 
               WHERE ot.indentitemid = ri.indentitemid) as whIssueQty
-             FROM tbFacilityReceiptItems ri WHERE FacReceiptID = :receiptId`,
+             FROM tbFacilityReceiptItems ri
+             LEFT JOIN masItems m ON m.itemid = ri.itemid
+             WHERE ri.FacReceiptID = :receiptId`,
             { receiptId }
         );
         for (let row of result.rows) {

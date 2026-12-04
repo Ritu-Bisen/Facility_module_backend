@@ -29,7 +29,7 @@ async function getNocsForCancellation(facilityId) {
         and mn.accyrsetid = (select accyrsetid from masaccyearsettings where sysdate between startdate and enddate) 
         and mn.facilityid = :facilityId
         and (
-          (case when ft.hodid = 2 and mn.nocdate > '01-SEP-2024' then
+          (case when ft.hodid = 2 and mn.nocdate > TO_DATE('01-SEP-2024', 'DD-MON-YYYY') then
              case when nvl(mni.IsCGMSCAPR,'NA') = 'Y' then 'Y' 
                   when nvl(mni.IsCGMSCAPR,'NA') = 'N' then 'N' 
                   when nvl(mni.IsCGMSCAPR,'NA') = 'NA' and sysdate > (nvl(CMHOAppliedDTTime, nocdate) + 48/24) then 'Y' 
@@ -81,7 +81,7 @@ async function getNocItemsForCancellation(nocId) {
       and nvl(mni.approvedqty, 0) > 0   
       and mn.nocid = :nocId
       and (
-        (case when ft.hodid = 2 and mn.nocdate > '01-SEP-2024' then
+        (case when ft.hodid = 2 and mn.nocdate > TO_DATE('01-SEP-2024', 'DD-MON-YYYY') then
            case when nvl(mni.IsCGMSCAPR,'NA') = 'Y' then 'Y' 
                 when nvl(mni.IsCGMSCAPR,'NA') = 'N' then 'N' 
                 when nvl(mni.IsCGMSCAPR,'NA') = 'NA' and sysdate > (nvl(CMHOAppliedDTTime, nocdate) + 48/24) then 'Y' 

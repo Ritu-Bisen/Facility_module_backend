@@ -217,7 +217,16 @@ async function updateTender(tenderId, data) {
 
 async function deleteTender(tenderId) {
   const sql = `DELETE FROM LPMASTENDERS WHERE tenderid = :tenderId`;
-  await db.execute(sql, { tenderId }, { autoCommit: true });
+  try {
+    await db.execute(sql, { tenderId }, { autoCommit: true });
+  } catch (err) {
+    if (err.errorNum === 2292 || /ORA-02292/i.test(err.message)) {
+      const fkErr = new Error('Cannot delete tender because it is referenced by existing contracts.');
+      fkErr.statusCode = 400;
+      throw fkErr;
+    }
+    throw err;
+  }
 }
 
 async function getContractsForSO(accyrsetid, lpsupplierid, psaid) {
@@ -320,17 +329,17 @@ async function getContractItems(contractId) {
   `;
   const result = await db.execute(sql, { contractId: parseInt(contractId, 10) }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
   return result.rows.map(r => ({
-    id: r.id || r.ID,
-    itemId: r.itemId || r.ITEMID,
-    lpItemId: r.lpItemId || r.LPITEMID,
-    itemCode: r.itemCode || r.ITEMCODE,
-    itemName: r.itemName || r.ITEMNAME,
-    unitPrice: r.unitPrice || r.SINGLEUNITPRICE,
-    qty: r.qty || r.CONTRACTABSQTY,
-    itemValue: r.itemValue || r.ITEMVALUE,
-    manufacturer: r.manufacturer || r.MANUFACTURER,
-    gst: r.gst || r.PERCENTVALUEGST,
-    basicRate: r.basicRate || r.BASICRATE
+    id: r.id ?? r.ID,
+    itemId: r.itemId ?? r.ITEMID,
+    lpItemId: r.lpItemId ?? r.LPITEMID,
+    itemCode: r.itemCode ?? r.ITEMCODE,
+    itemName: r.itemName ?? r.ITEMNAME,
+    unitPrice: r.unitPrice ?? r.SINGLEUNITPRICE,
+    qty: r.qty ?? r.CONTRACTABSQTY,
+    itemValue: r.itemValue ?? r.ITEMVALUE,
+    manufacturer: r.manufacturer ?? r.MANUFACTURER,
+    gst: r.gst ?? r.PERCENTVALUEGST,
+    basicRate: r.basicRate ?? r.BASICRATE
   }));
 }
 
@@ -353,8 +362,8 @@ async function addContractItem(contractId, data) {
     qty: parseFloat(data.qty),
     itemValue: parseFloat(itemValue),
     manufacturer: data.manufacturer || null,
-    gst: data.gst ? parseFloat(data.gst) : null,
-    basicRate: data.basicRate ? parseFloat(data.basicRate) : null
+    gst: data.gst !== '' && data.gst != null ? parseFloat(data.gst) : null,
+    basicRate: data.basicRate !== '' && data.basicRate != null ? parseFloat(data.basicRate) : null
   }, { autoCommit: true });
 }
 
@@ -392,8 +401,8 @@ async function updateContractItem(itemId, data) {
     qty: parseFloat(data.qty),
     itemValue: parseFloat(itemValue),
     manufacturer: data.manufacturer || null,
-    gst: data.gst ? parseFloat(data.gst) : null,
-    basicRate: data.basicRate ? parseFloat(data.basicRate) : null
+    gst: data.gst !== '' && data.gst != null ? parseFloat(data.gst) : null,
+    basicRate: data.basicRate !== '' && data.basicRate != null ? parseFloat(data.basicRate) : null
   }, { autoCommit: true });
 }
 

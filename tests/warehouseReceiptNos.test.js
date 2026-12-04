@@ -1,0 +1,124 @@
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const db = require('../src/config/db');
+const warehouseReceiptModel = require('../src/models/warehouseReceiptModel');
+
+describe('Warehouse Receipt Quantities in Nos (UNITCOUNT)', () => {
+  it('getReceiptItems multiplies indentQty and whIssueQty by masItems.UNITCOUNT', async () => {
+    const calls = [];
+    const origExecute = db.execute;
+    db.execute = async (sql, binds) => {
+      calls.push({ sql, binds });
+      return {
+        rows: [
+          {
+            facReceiptId: 1,
+            facReceiptItemId: null,
+            itemId: 10,
+            itemCode: 'D382',
+            packQty: 100,
+            indentQty: 5000,
+            whIssueQty: 5000,
+            receiptQty: 0
+          }
+        ]
+      };
+    };
+
+    try {
+      const items = await warehouseReceiptModel.getReceiptItems(32718, 1);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].sql, /NVL\(ii\.NEEDED, 0\) \* NVL\(m1\.UNITCOUNT, 1\) as "indentQty"/i);
+      assert.match(calls[0].sql, /NVL\(SUM\(ot\.ISSUEQTY\), 0\) \* NVL\(m1\.UNITCOUNT, 1\).*as "whIssueQty"/i);
+      assert.equal(items[0].indentQty, 5000);
+      assert.equal(items[0].whIssueQty, 5000);
+    } finally {
+      db.execute = origExecute;
+    }
+  });
+
+  it('getReceiptBatches multiplies ot.issueqty by mi.unitcount', async () => {
+    const calls = [];
+    const origExecute = db.execute;
+    db.execute = async (sql, binds) => {
+      calls.push({ sql, binds });
+      return { rows: [{ batchNo: 'B1', issueQty: 5000 }] };
+    };
+
+    try {
+      const batches = await warehouseReceiptModel.getReceiptBatches(501);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].sql, /NVL\(ot\.issueqty, 0\) \* NVL\(mi\.unitcount, 1\) AS "issueQty"/i);
+      assert.equal(batches[0].issueQty, 5000);
+    } finally {
+      db.execute = origExecute;
+    }
+  });
+
+  it('completeFacilityReceipt validates whIssueQty in Nos using masItems.UNITCOUNT', async () => {
+    const executed = [];
+    const origGetConnection = db.getConnection;
+    db.getConnection = async () => ({
+      async execute(sql, binds) {
+        executed.push({ sql, binds });
+        if (sql.includes('COUNT(1) AS ITEM_COUNT')) return { rows: [[1]] };
+        if (sql.includes('BatchTotal')) return { rows: [[5000, 0, 5000]] };
+        if (sql.includes('as whIssueQty')) return { rows: [[5000, 0, 5000]] };
+        if (sql.includes('rfb.ExpDate')) return { rows: [] };
+        return { rowsAffected: 1 };
+      },
+      async commit() {},
+      async rollback() {},
+      async close() {}
+    });
+
+    try {
+      const res = await warehouseReceiptModel.completeFacilityReceipt(1, 32718);
+      assert.equal(res.success, true);
+      const val3 = executed.find((e) => e.sql.includes('as whIssueQty'));
+      assert.ok(val3);
+      assert.match(val3.sql, /NVL\(SUM\(ot\.ISSUEQTY\), 0\) \* NVL\(m\.UNITCOUNT, 1\)[\s\S]*as whIssueQty/i);
+      assert.match(val3.sql, /LEFT JOIN masItems m ON m\.itemid = ri\.itemid/i);
+    } finally {
+      db.getConnection = origGetConnection;
+    }
+  });
+
+  it('saveReceiptItem stores Receipt Qty and Batch AbsRQty in Nos', async () => {
+    const executed = [];
+    const origGetConnection = db.getConnection;
+    db.getConnection = async () => ({
+      async execute(sql, binds) {
+        executed.push({ sql, binds });
+        if (sql.includes('INSERT INTO tbFacilityReceiptItems')) {
+          return { outBinds: { outId: [901] } };
+        }
+        return { rowsAffected: 1 };
+      },
+      async commit() {},
+      async rollback() {},
+      async close() {}
+    });
+
+    try {
+      const res = await warehouseReceiptModel.saveReceiptItem(32718, 1, {
+        facReceiptItemId: null,
+        indentItemId: 501,
+        itemId: 10,
+        receiptQty: 5000,
+        stockLocation: 12,
+        batches: [
+          { batchNo: 'B1', mfgDate: '01/01/2025', expDate: '01/01/2027', issueQty: 5000 }
+        ]
+      });
+
+      assert.equal(res.success, true);
+      const itemInsert = executed.find((e) => e.sql.includes('INSERT INTO tbFacilityReceiptItems'));
+      const batchInsert = executed.find((e) => e.sql.includes('INSERT INTO tbFacilityReceiptBatches'));
+      assert.equal(itemInsert.binds.receiptQty, 5000);
+      assert.equal(batchInsert.binds.absRQty, 5000);
+    } finally {
+      db.getConnection = origGetConnection;
+    }
+  });
+});

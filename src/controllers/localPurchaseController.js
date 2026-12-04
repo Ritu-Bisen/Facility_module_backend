@@ -153,7 +153,8 @@ const addSupplyOrderItem = async (req, res) => {
     res.json({ success: true, data: result, message: 'Item added successfully' });
   } catch (error) {
     console.error('Error adding supply order item:', error);
-    res.status(500).json({ success: false, message: 'Failed to add supply order item', error: error.message });
+    const status = error.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? error.message : 'Failed to add supply order item', error: status === 400 ? error.message : 'Failed to add supply order item' });
   }
 };
 
@@ -164,7 +165,8 @@ const updateSupplyOrderItem = async (req, res) => {
     res.json({ success: true, message: 'Item updated successfully' });
   } catch (error) {
     console.error('Error updating supply order item:', error);
-    res.status(500).json({ success: false, message: 'Failed to update supply order item', error: error.message });
+    const status = error.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? error.message : 'Failed to update supply order item', error: status === 400 ? error.message : 'Failed to update supply order item' });
   }
 };
 
@@ -175,7 +177,8 @@ const deleteSupplyOrderItem = async (req, res) => {
     res.json({ success: true, message: 'Item deleted successfully' });
   } catch (error) {
     console.error('Error deleting supply order item:', error);
-    res.status(500).json({ success: false, message: 'Failed to delete supply order item' });
+    const status = error.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? error.message : 'Failed to delete supply order item' });
   }
 };
 
@@ -189,7 +192,8 @@ async function generateSupplyOrderNo(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error generating supply order no:', err);
-    res.status(500).json({ error: 'Failed to generate supply order no' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to generate supply order no' });
   }
 }
 
@@ -200,7 +204,8 @@ async function saveSupplyOrderHeader(req, res) {
     res.json({ success: true, message: 'Supply order header saved', poNoId });
   } catch (err) {
     console.error('Error saving supply order header:', err);
-    res.status(500).json({ error: 'Failed to save supply order header' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to save supply order header' });
   }
 }
 
@@ -214,7 +219,8 @@ async function getSupplierReceipts(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching supplier receipts:', err);
-    res.status(500).json({ error: 'Failed to fetch supplier receipts' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch supplier receipts' });
   }
 }
 
@@ -229,7 +235,8 @@ async function getReceiptHeaderData(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching receipt header data:', err);
-    res.status(500).json({ error: 'Failed to fetch receipt header data' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch receipt header data' });
   }
 }
 
@@ -240,7 +247,8 @@ async function saveReceiptHeader(req, res) {
     res.json({ success: true, message: 'Receipt header saved', receiptId });
   } catch (err) {
     console.error('Error saving receipt header:', err);
-    res.status(500).json({ error: 'Failed to save receipt header' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to save receipt header' });
   }
 }
 
@@ -254,7 +262,8 @@ async function getReceiptItems(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching receipt items:', err);
-    res.status(500).json({ error: 'Failed to fetch receipt items' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch receipt items' });
   }
 }
 
@@ -268,7 +277,8 @@ async function saveReceiptItems(req, res) {
     res.json({ success: true, message: 'Receipt items saved' });
   } catch (err) {
     console.error('Error saving receipt items:', err);
-    res.status(500).json({ error: 'Failed to save receipt items' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to save receipt items' });
   }
 }
 
@@ -279,7 +289,8 @@ async function getReceiptBatches(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching receipt batches:', err);
-    res.status(500).json({ error: 'Failed to fetch receipt batches' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to fetch receipt batches' });
   }
 }
 
@@ -290,6 +301,9 @@ async function saveReceiptBatch(req, res) {
     res.json({ success: true, message: 'Batch saved successfully' });
   } catch (err) {
     console.error('Error saving receipt batch:', err);
+    if (err.statusCode === 400) {
+      return res.status(400).json({ error: err.message });
+    }
     res.status(500).json({ error: 'Failed to save receipt batch' });
   }
 }
@@ -301,7 +315,8 @@ async function deleteReceiptBatch(req, res) {
     res.json({ success: true, message: 'Batch deleted successfully' });
   } catch (err) {
     console.error('Error deleting receipt batch:', err);
-    res.status(500).json({ error: 'Failed to delete receipt batch' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to delete receipt batch' });
   }
 }
 
@@ -313,7 +328,8 @@ async function completeReceipt(req, res) {
     res.json({ success: true, message: 'Receipt completed successfully', mrcNumber });
   } catch (err) {
     console.error('Error completing receipt:', err);
-    res.status(500).json({ error: err.message || 'Failed to complete receipt' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ error: err.message || 'Failed to complete receipt' });
   }
 }
 
@@ -326,7 +342,8 @@ async function completeSupplyOrder(req, res) {
     res.json({ success: true, message: 'Supply order completed successfully' });
   } catch (err) {
     console.error('Error completing supply order:', err);
-    res.status(500).json({ success: false, message: 'Failed to complete supply order' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? err.message : 'Failed to complete supply order' });
   }
 }
 
@@ -337,7 +354,8 @@ async function deleteSupplyOrder(req, res) {
     res.json({ success: true, message: 'Supply order deleted successfully' });
   } catch (err) {
     console.error('Error deleting supply order:', err);
-    res.status(500).json({ success: false, message: 'Failed to delete supply order' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? err.message : 'Failed to delete supply order' });
   }
 }
 
@@ -348,7 +366,8 @@ async function amendSupplyOrder(req, res) {
     res.json({ success: true, message: 'Supply order amended successfully' });
   } catch (err) {
     console.error('Error amending supply order:', err);
-    res.status(500).json({ success: false, message: 'Failed to amend supply order' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? err.message : 'Failed to amend supply order' });
   }
 }
 
@@ -363,7 +382,8 @@ async function getNocDetails(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching NOC details:', err);
-    res.status(500).json({ success: false, message: 'Failed to fetch NOC details' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? err.message : 'Failed to fetch NOC details' });
   }
 }
 
@@ -377,7 +397,8 @@ async function getNocBalance(req, res) {
     res.json(data);
   } catch (err) {
     console.error('Error fetching NOC balance:', err);
-    res.status(500).json({ success: false, message: 'Failed to fetch NOC balance' });
+    const status = err.statusCode === 400 ? 400 : 500;
+    res.status(status).json({ success: false, message: status === 400 ? err.message : 'Failed to fetch NOC balance' });
   }
 }
 
