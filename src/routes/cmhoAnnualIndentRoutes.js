@@ -29,5 +29,7 @@ router.get('/dispatch-details', cmhoAnnualIndentController.getDispatchDetails);
 router.post('/save-dispatch', cmhoAnnualIndentController.saveDispatchDetails);
 router.post('/freeze', cmhoAnnualIndentController.freezeApproval);
 router.get('/summary-report', cmhoAnnualIndentController.getSummaryReport);
+router.get('/preapproval-report-filters', cmhoAnnualIndentController.getPreapprovalReportFilters);
+router.get('/preapproval-report', cmhoAnnualIndentController.getPreapprovalReport);
 
 module.exports = router;

@@ -346,6 +346,7 @@ async function getCmhoDrugs(districtId, finYearId) {
       SELECT DISTINCT m.itemid AS "itemId",
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
+             m.strength1 AS "strength",
              (m.itemcode || '-' || m.itemname) AS "displayName"
       FROM anualindent a
       INNER JOIN masitems m ON m.itemid = a.itemid
@@ -371,6 +372,7 @@ async function getCmhoDrugs(districtId, finYearId) {
       itemId: r.itemId || r.ITEMID,
       itemCode: r.itemCode || r.ITEMCODE,
       itemName: r.itemName || r.ITEMNAME,
+      strength: r.strength || r.STRENGTH || '',
       displayName: r.displayName || r.DISPLAYNAME
     }));
   } catch (error) {
@@ -536,8 +538,19 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
       ORDER BY mf.facilityname
     `;
     const facRes = await db.execute(facQuery, { fyId, itmId, distId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }).catch(() => ({ rows: [] }));
+    const itemRes = await db.execute(
+      `SELECT itemcode AS "itemCode", itemname AS "itemName", strength1 AS "strength" FROM masitems WHERE itemid = :itmId`,
+      { itmId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    ).catch(() => ({ rows: [] }));
+    const itemMetaRow = itemRes.rows?.[0] || {};
 
     return {
+      itemMeta: {
+        itemCode: itemMetaRow.itemCode || itemMetaRow.ITEMCODE || '',
+        itemName: itemMetaRow.itemName || itemMetaRow.ITEMNAME || '',
+        strength: itemMetaRow.strength || itemMetaRow.STRENGTH || ''
+      },
       categoryData: {
         bmoApr: Number(row.bmoApr || 0),
         bmoConsumeQty: Number(row.bmoConsumeQty || 0),
@@ -589,6 +602,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
       SELECT m.itemid AS "itemId",
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
+             m.strength1 AS "strength",
              ROUND(NVL(SUM(cmhoapprovedqty), 0), 0) AS "cmhoApprovedQty",
              ROUND(NVL(SUM(BMOapr), 0), 0) AS "bmoApr",
              ROUND(NVL(SUM(BMOCunsomeQty), 0), 0) AS "bmoConsumeQty",
@@ -718,7 +732,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
         WHERE accyrsetid = :fyId AND facilityid = :facId
         GROUP BY itemid
       ) rem ON rem.itemid = m.itemid
-      GROUP BY m.itemid, m.itemcode, m.itemname
+      GROUP BY m.itemid, m.itemcode, m.itemname, m.strength1
       ORDER BY (m.itemcode || '-' || m.itemname)
     `;
 
@@ -727,6 +741,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
       itemId: row.itemId || row.ITEMID,
       itemCode: row.itemCode || row.ITEMCODE || '',
       itemName: row.itemName || row.ITEMNAME || '',
+      strength: row.strength || row.STRENGTH || '',
       categoryData: {
         bmoApr: Number(row.bmoApr || 0),
         bmoConsumeQty: Number(row.bmoConsumeQty || 0),
@@ -1146,6 +1161,195 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
   }
 }
 
+/**
+ * Fetch distinct Item Code/Name and Facility Name filter options for
+ * CMHO Preapproval Report for a district and financial year.
+ */
+async function getCmhoPreapprovalFilterOptions(districtId, finYearId) {
+  try {
+    const distId = Number(districtId) || 0;
+    const fyId = Number(finYearId) || 547;
+
+    const itemQuery = `
+      SELECT DISTINCT m.itemcode, m.itemname
+      FROM anualindent a
+      INNER JOIN masanualindent ma ON ma.indentid = a.indentid
+      INNER JOIN masitems m ON m.itemid = a.itemid
+      INNER JOIN masfacilities f ON f.facilityid = a.facilityid
+      INNER JOIN masfacilitytypes mft ON mft.facilitytypeid = f.facilitytypeid
+      WHERE f.districtid = :distId
+        AND mft.hodid = 2
+        AND ma.accyrsetid = :fyId
+      ORDER BY m.itemcode, m.itemname
+    `;
+
+    const facilityQuery = `
+      SELECT DISTINCT f.facilityname
+      FROM anualindent a
+      INNER JOIN masanualindent ma ON ma.indentid = a.indentid
+      INNER JOIN masfacilities f ON f.facilityid = a.facilityid
+      INNER JOIN masfacilitytypes mft ON mft.facilitytypeid = f.facilitytypeid
+      WHERE f.districtid = :distId
+        AND mft.hodid = 2
+        AND ma.accyrsetid = :fyId
+      ORDER BY f.facilityname
+    `;
+
+    const [itemRes, facRes] = await Promise.all([
+      db.execute(itemQuery, { distId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
+      db.execute(facilityQuery, { distId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT })
+    ]);
+
+    const items = (itemRes.rows || [])
+      .map((r) => ({
+        itemCode: String(r.ITEMCODE ?? r.itemcode ?? '').trim(),
+        itemName: String(r.ITEMNAME ?? r.itemname ?? '').trim()
+      }))
+      .filter((x) => x.itemCode || x.itemName);
+
+    const facilities = (facRes.rows || [])
+      .map((r) => String(r.FACILITYNAME ?? r.facilityname ?? '').trim())
+      .filter(Boolean);
+
+    return { items, facilities };
+  } catch (error) {
+    console.error('Error fetching CMHO Preapproval filter options:', error);
+    throw error;
+  }
+}
+
+/**
+ * Fetch paginated CMHO Preapproval Report rows for a district and financial year
+ * (DetailCMHOAprovalItemStatus.aspx.cs).
+ */
+async function getCmhoPreapprovalReport(districtId, finYearId, options = {}) {
+  try {
+    const distId = Number(districtId) || 0;
+    const fyId = Number(finYearId) || 547;
+    const all = options.all === true;
+    const page = Math.max(1, Number(options.page) || 1);
+    const limit = all ? null : Math.min(200, Math.max(1, Number(options.limit) || 50));
+    const offset = all ? 0 : (page - 1) * limit;
+    const itemCode = options.itemCode ? String(options.itemCode).trim() : '';
+    const facilityName = options.facilityName ? String(options.facilityName).trim() : '';
+
+    const binds = { distId, fyId };
+    let filterSql = '';
+
+    if (itemCode) {
+      filterSql += ` AND m.itemcode = :itemCode`;
+      binds.itemCode = itemCode;
+    }
+    if (facilityName) {
+      filterSql += ` AND f.facilityname = :facilityName`;
+      binds.facilityName = facilityName;
+    }
+
+    let query = `
+      SELECT 0 AS SlNo,
+             m.itemcode,
+             m.itemname,
+             m.strength1 AS strength,
+             f.facilityname,
+             a.facilityindentqty,
+             a.consumption,
+             a.currentstock,
+             NVL(a.bmoapprovedqty, 0) AS bmoapprovedqty,
+             NVL(TO_CHAR(cmhoapprovedqty), '-') AS cmhoapprovedqty,
+             COUNT(*) OVER() AS total_count,
+             SUM(NVL(a.facilityindentqty, 0)) OVER() AS total_fac_indent_qty,
+             SUM(NVL(a.bmoapprovedqty, 0)) OVER() AS total_bmo_approved_qty,
+             SUM(NVL(a.cmhoapprovedqty, 0)) OVER() AS total_cmho_approved_qty
+      FROM anualindent a
+      INNER JOIN masanualindent ma ON ma.indentid = a.indentid
+      INNER JOIN masitems m ON m.itemid = a.itemid
+      INNER JOIN masfacilities f ON f.facilityid = a.facilityid
+      INNER JOIN masfacilitytypes mft ON mft.facilitytypeid = f.facilitytypeid
+      WHERE f.districtid = :distId
+        AND mft.hodid = 2
+        AND ma.accyrsetid = :fyId
+        ${filterSql}
+      ORDER BY m.itemcode, f.facilityname, a.indentid, a.itemid
+    `;
+
+    if (!all && limit !== null) {
+      query += `\n      OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY`;
+      binds.offset = offset;
+      binds.limit = limit;
+    }
+
+    const result = await db.execute(
+      query,
+      binds,
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+
+    const rawRows = result.rows || [];
+    const mappedRows = rawRows.map((r, idx) => {
+      const rawCmho = r.CMHOAPPROVEDQTY ?? r.cmhoapprovedqty ?? '-';
+      const cmhoApprovedQty =
+        rawCmho === null || rawCmho === undefined || String(rawCmho).trim() === ''
+          ? '-'
+          : String(rawCmho).trim();
+
+      return {
+        slNo: offset + idx + 1,
+        facilityName: r.FACILITYNAME ?? r.facilityname ?? '',
+        itemCode: r.ITEMCODE ?? r.itemcode ?? '',
+        itemName: r.ITEMNAME ?? r.itemname ?? '',
+        strength: r.STRENGTH ?? r.strength ?? '',
+        facilityIndentQty: Number(r.FACILITYINDENTQTY ?? r.facilityindentqty ?? 0),
+        consumption: Number(r.CONSUMPTION ?? r.consumption ?? 0),
+        currentStock: Number(r.CURRENTSTOCK ?? r.currentstock ?? 0),
+        bmoApprovedQty: Number(r.BMOAPPROVEDQTY ?? r.bmoapprovedqty ?? 0),
+        cmhoApprovedQty
+      };
+    });
+
+    const firstRow = rawRows[0];
+    const hasTotalMeta =
+      firstRow &&
+      (firstRow.TOTAL_COUNT !== undefined || firstRow.total_count !== undefined);
+    const totalCount = hasTotalMeta
+      ? Number(firstRow.TOTAL_COUNT ?? firstRow.total_count ?? 0)
+      : offset + mappedRows.length;
+    const hasMore = !all && (hasTotalMeta
+      ? offset + mappedRows.length < totalCount
+      : mappedRows.length === limit);
+
+    const summary = hasTotalMeta
+      ? {
+          facilityIndentQty: Number(firstRow.TOTAL_FAC_INDENT_QTY ?? firstRow.total_fac_indent_qty ?? 0),
+          bmoApprovedQty: Number(firstRow.TOTAL_BMO_APPROVED_QTY ?? firstRow.total_bmo_approved_qty ?? 0),
+          cmhoApprovedQty: Number(firstRow.TOTAL_CMHO_APPROVED_QTY ?? firstRow.total_cmho_approved_qty ?? 0)
+        }
+      : mappedRows.reduce(
+          (acc, r) => {
+            acc.facilityIndentQty += Number(r.facilityIndentQty) || 0;
+            acc.bmoApprovedQty += Number(r.bmoApprovedQty) || 0;
+            const cmhoNum = Number(r.cmhoApprovedQty);
+            if (!Number.isNaN(cmhoNum)) acc.cmhoApprovedQty += cmhoNum;
+            return acc;
+          },
+          { facilityIndentQty: 0, bmoApprovedQty: 0, cmhoApprovedQty: 0 }
+        );
+
+    return {
+      rows: mappedRows,
+      pagination: {
+        page: all ? 1 : page,
+        limit: all ? mappedRows.length : limit,
+        totalCount,
+        hasMore
+      },
+      summary
+    };
+  } catch (error) {
+    console.error('Error fetching CMHO Preapproval Report:', error);
+    throw error;
+  }
+}
+
 module.exports = {
   getCmhoFinYears,
   getFacilityDistrictId,
@@ -1162,5 +1366,7 @@ module.exports = {
   getCmhoDispatchDetails,
   saveCmhoDispatchDetails,
   freezeCmhoApproval,
-  getCmhoSummaryReport
+  getCmhoSummaryReport,
+  getCmhoPreapprovalFilterOptions,
+  getCmhoPreapprovalReport
 };

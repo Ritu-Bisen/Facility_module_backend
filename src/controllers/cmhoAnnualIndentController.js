@@ -335,6 +335,90 @@ async function getSummaryReport(req, res) {
   }
 }
 
+async function resolveCmhoReportContext(req, res) {
+  const { isCmho } = getReportUserFlags(req.user);
+  if (!isCmho) {
+    res.status(403).json({ success: false, error: 'Only CMHO users can access CMHO Preapproval Report' });
+    return null;
+  }
+
+  const facilityId = req.query.facilityId || req.user?.facilityId || req.user?.facilityid || req.user?.FACILITYID;
+  let districtId = req.query.districtId || req.user?.districtId || req.user?.districtid || req.user?.DISTRICTID;
+  const rawFyId = req.query.finYearId !== undefined ? req.query.finYearId : 547;
+  const finYearId = Number(rawFyId);
+
+  if (!Number.isInteger(finYearId) || finYearId <= 0) {
+    res.status(400).json({ success: false, error: 'Valid financial year ID is required' });
+    return null;
+  }
+
+  if (!districtId && facilityId) {
+    districtId = await cmhoAnnualIndentModel.getFacilityDistrictId(facilityId);
+  }
+
+  if (!districtId) {
+    res.status(400).json({ success: false, error: 'District ID is required' });
+    return null;
+  }
+
+  return { districtId, finYearId };
+}
+
+/**
+ * Get filter options (Item Code/Name and Facility Name) for CMHO Preapproval Report.
+ */
+async function getPreapprovalReportFilters(req, res) {
+  try {
+    const ctx = await resolveCmhoReportContext(req, res);
+    if (!ctx) return;
+
+    const data = await cmhoAnnualIndentModel.getCmhoPreapprovalFilterOptions(ctx.districtId, ctx.finYearId);
+    res.json({ success: true, data });
+  } catch (error) {
+    console.error('Error in cmhoAnnualIndentController.getPreapprovalReportFilters:', error);
+    res.status(500).json({ success: false, error: 'Internal Server Error' });
+  }
+}
+
+/**
+ * Get paginated CMHO Preapproval Report (CMHO users only).
+ */
+async function getPreapprovalReport(req, res) {
+  try {
+    const ctx = await resolveCmhoReportContext(req, res);
+    if (!ctx) return;
+
+    const all = String(req.query.all || '').toLowerCase() === 'true';
+    const page = req.query.page !== undefined ? Number(req.query.page) : 1;
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+
+    if (!all && (!Number.isInteger(page) || page < 1)) {
+      return res.status(400).json({ success: false, error: 'Valid page number (>= 1) is required' });
+    }
+    if (!all && (!Number.isInteger(limit) || limit < 1 || limit > 200)) {
+      return res.status(400).json({ success: false, error: 'Valid limit (1-200) is required' });
+    }
+
+    const result = await cmhoAnnualIndentModel.getCmhoPreapprovalReport(ctx.districtId, ctx.finYearId, {
+      page,
+      limit,
+      all,
+      itemCode: req.query.itemCode || '',
+      facilityName: req.query.facilityName || ''
+    });
+
+    res.json({
+      success: true,
+      data: result.rows,
+      pagination: result.pagination,
+      summary: result.summary
+    });
+  } catch (error) {
+    console.error('Error in cmhoAnnualIndentController.getPreapprovalReport:', error);
+    res.status(500).json({ success: false, error: 'Internal Server Error' });
+  }
+}
+
 module.exports = {
   getFinYears,
   getStatusReport,
@@ -350,5 +434,7 @@ module.exports = {
   getDispatchDetails,
   saveDispatchDetails,
   freezeApproval,
-  getSummaryReport
+  getSummaryReport,
+  getPreapprovalReportFilters,
+  getPreapprovalReport
 };
