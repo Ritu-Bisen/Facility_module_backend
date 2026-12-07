@@ -140,7 +140,19 @@ async function getReceiptItems(facilityId, receiptId) {
             m1.Strength1 as "strength",
             m1.Unit as "sku", 
             m2.ItemTypeName as "itemType", 
-            NVL(b.AbsRQty, 0) as "receiptQty",
+            CASE
+                WHEN a.Status = 'C'
+                 AND NVL(m1.UNITCOUNT, 1) > 1
+                 AND NVL(b.AbsRQty, 0) > 0
+                 AND (
+                     NVL(b.AbsRQty, 0) + GREATEST(
+                         NVL(b.ShortQty, 0),
+                         NVL((SELECT SUM(rfb.ShortQty) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID), 0)
+                     )
+                 ) <= (SELECT NVL(SUM(ot.ISSUEQTY), 0) FROM tbOutwards ot WHERE ot.indentitemid = ii.indentitemid)
+                THEN NVL(b.AbsRQty, 0) * NVL(m1.UNITCOUNT, 1)
+                ELSE NVL(b.AbsRQty, 0)
+            END as "receiptQty",
             COALESCE(b.STOCKLOCATION, (SELECT MAX(rfb.STOCKLOCATION) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID)) as "stockLocation",
             NVL(rc.locationno, '-') as "stockLocationName",
             NVL(m1.UNITCOUNT, 1) as "packQty",

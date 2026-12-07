@@ -37,6 +37,37 @@ describe('Warehouse Receipt Quantities in Nos (UNITCOUNT)', () => {
     }
   });
 
+  it('getReceiptItems converts legacy completed pack-based AbsRQty to Nos using masItems.UNITCOUNT', async () => {
+    const calls = [];
+    const origExecute = db.execute;
+    db.execute = async (sql, binds) => {
+      calls.push({ sql, binds });
+      return {
+        rows: [
+          {
+            facReceiptId: 1,
+            facReceiptItemId: 201,
+            itemId: 106,
+            itemCode: 'D106',
+            packQty: 100,
+            indentQty: 2000,
+            whIssueQty: 2000,
+            receiptQty: 2000
+          }
+        ]
+      };
+    };
+
+    try {
+      const items = await warehouseReceiptModel.getReceiptItems(5033, 6);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].sql, /WHEN a\.Status = 'C'[\s\S]*NVL\(b\.AbsRQty, 0\) \* NVL\(m1\.UNITCOUNT, 1\)[\s\S]*as "receiptQty"/i);
+      assert.equal(items[0].receiptQty, 2000);
+    } finally {
+      db.execute = origExecute;
+    }
+  });
+
   it('getReceiptBatches multiplies ot.issueqty by mi.unitcount', async () => {
     const calls = [];
     const origExecute = db.execute;

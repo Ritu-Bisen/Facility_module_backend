@@ -1,0 +1,528 @@
+================================================================================
+PUBLIC DRUG & CONSUMABLE APIs DOCUMENTATION
+================================================================================
+Base Prefix : /api/public/drug-consumable
+Auth        : None (All endpoints below are public; no JWT token required)
+Content-Type: application/json
+Default Port: 3001 (http://localhost:3001/api/public/drug-consumable)
+Note        : All endpoints use HTTP GET (no JSON request body; filters &
+              pagination are passed via query parameters).
+================================================================================
+
+
+--------------------------------------------------------------------------------
+PAGE 1: WAREHOUSE INFORMATION (Legacy: warehouse.aspx)
+--------------------------------------------------------------------------------
+
+1.1 Get Active Warehouses
+  Method : GET
+  URL    : /api/public/drug-consumable/warehouses
+  Request Body: None (GET request)
+  Query Params:
+    - search (optional, string): Filters by warehouseName, city, or warehouseId
+
+  Example Request:
+    GET /api/public/drug-consumable/warehouses?search=Raipur
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "count": 1,
+    "data": [
+      {
+        "sNo": 1,
+        "warehouseId": 101,
+        "warehouseName": "Raipur Warehouse",
+        "address": "Sector 27, Naya Raipur",
+        "city": "CITY- Raipur",
+        "zip": "ZIP CODE-492015",
+        "cityName": "Raipur",
+        "zipCode": "492015",
+        "phone1": "0771-123456",
+        "phone2": "0771-654321",
+        "email": "wh.raipur@example.gov.in"
+      }
+    ]
+  }
+
+
+--------------------------------------------------------------------------------
+PAGE 2: CGMSCL CURRENT STOCK (Legacy: TotalStock1CGMSCL.aspx)
+--------------------------------------------------------------------------------
+
+2.1 Get CGMSCL Current Stock (Paginated / Infinite Scroll)
+  Method : GET
+  URL    : /api/public/drug-consumable/cgmscl-stock
+  Request Body: None (GET request)
+  Query Params:
+    - page       (optional, number, default: 1)
+    - limit      (optional, number, default: 50, max: 500)
+    - offset     (optional, number, used when page is omitted)
+    - search     (optional, string): Filters itemCode, itemName, or categoryName
+    - categoryId (optional, number|string): Filters category ID (ignored if 0 or all)
+    - edlCat     (optional, string): "EDL" or "Non-EDL" (ignored if all)
+
+  Example Request (First 50 rows, then next 50 on scroll):
+    GET /api/public/drug-consumable/cgmscl-stock?page=1&limit=50
+    GET /api/public/drug-consumable/cgmscl-stock?page=2&limit=50
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "asOnDate": "07-12-2026",
+    "count": 50,
+    "page": 1,
+    "limit": 50,
+    "total": 120,
+    "totalPages": 3,
+    "hasMore": true,
+    "nextPage": 2,
+    "pagination": {
+      "page": 1,
+      "limit": 50,
+      "offset": 0,
+      "total": 120,
+      "totalPages": 3,
+      "hasMore": true,
+      "nextPage": 2
+    },
+    "data": [
+      {
+        "sNo": 1,
+        "categoryId": 52,
+        "categoryName": "DRUGS",
+        "edlCat": "EDL",
+        "itemCode": "D1001",
+        "itemName": "Paracetamol Tablets-500mg",
+        "sku": "TAB",
+        "readyForIssue": 15000,
+        "pending": 2500,
+        "issueQty": 8400
+      }
+    ]
+  }
+
+
+--------------------------------------------------------------------------------
+PAGE 3: WAREHOUSE-WISE CURRENT STOCK (Legacy: RptWarehouseStockCGMSCL.aspx)
+--------------------------------------------------------------------------------
+
+3.1 Get Warehouse Dropdown Options
+  Method : GET
+  URL    : /api/public/drug-consumable/warehouse-stock/dropdowns
+  Request Body: None (GET request)
+  Query Params: None
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "data": {
+      "warehouses": [
+        {
+          "warehouseId": "all",
+          "warehouseName": "All Warehouses"
+        },
+        {
+          "warehouseId": 101,
+          "warehouseName": "Bilaspur Warehouse"
+        },
+        {
+          "warehouseId": 102,
+          "warehouseName": "Raipur Warehouse"
+        }
+      ]
+    }
+  }
+
+3.2 Get Warehouse-wise Current Stock (Paginated / Infinite Scroll)
+  Method : GET
+  URL    : /api/public/drug-consumable/warehouse-stock
+  Request Body: None (GET request)
+  Query Params:
+    - warehouseId (optional, string|number, default: "all"): Specific warehouseId, or "all" / "0" / "10" for All Warehouses
+    - page        (optional, number, default: 1)
+    - limit       (optional, number, default: 50, max: 500)
+    - offset      (optional, number, used when page is omitted)
+    - search      (optional, string): Filters itemCode, itemName, warehouseName, categoryName, or groupName
+    - categoryId  (optional, number|string): Filters category ID (ignored if 0 or all)
+
+  Example Request:
+    GET /api/public/drug-consumable/warehouse-stock?warehouseId=101&page=1&limit=50
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "asOnDate": "07-12-2026",
+    "warehouseName": "Raipur Warehouse",
+    "note": "The Available Stock Fig. are in units; For tablet/capsul => each unit equal to 100 tablet/capsul. For other dosage form, each unit equal to each piece.",
+    "count": 50,
+    "page": 1,
+    "limit": 50,
+    "total": 80,
+    "totalPages": 2,
+    "hasMore": true,
+    "nextPage": 2,
+    "pagination": {
+      "page": 1,
+      "limit": 50,
+      "offset": 0,
+      "total": 80,
+      "totalPages": 2,
+      "hasMore": true,
+      "nextPage": 2
+    },
+    "data": [
+      {
+        "sNo": 1,
+        "warehouseName": "Raipur Warehouse",
+        "itemCode": "D1001",
+        "itemName": "Paracetamol-500mg",
+        "itemTypeName": "TABLET",
+        "sku": "TAB",
+        "readyForIssue": 500,
+        "pending": 50,
+        "categoryId": 52,
+        "categoryName": "DRUGS",
+        "groupName": "ANALGESICS",
+        "edl": "EDL"
+      }
+    ]
+  }
+
+
+--------------------------------------------------------------------------------
+PAGE 4: DRUG-WISE WAREHOUSE STOCK V/S ISSUANCE (Legacy: DrugWisewarehousesrptCGMSCL.aspx)
+--------------------------------------------------------------------------------
+
+4.1 Get Categories & Default Category Drugs (Dropdowns)
+  Method : GET
+  URL    : /api/public/drug-consumable/drug-wise-stock/dropdowns
+  Request Body: None (GET request)
+  Query Params:
+    - categoryId (optional, number|string, default: 52)
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "data": {
+      "defaultCategoryId": "52",
+      "categories": [
+        {
+          "categoryId": 52,
+          "categoryName": "DRUGS"
+        },
+        {
+          "categoryId": 53,
+          "categoryName": "CONSUMABLES"
+        }
+      ],
+      "items": [
+        {
+          "itemId": 5001,
+          "itemCode": "D1001",
+          "itemName": "Paracetamol",
+          "strength": "500mg",
+          "displayName": "D1001 - Paracetamol-500mg"
+        }
+      ]
+    }
+  }
+
+4.2 Get Drugs by Category (Cascading Dropdown)
+  Method : GET
+  URL    : /api/public/drug-consumable/drug-wise-stock/items
+  Request Body: None (GET request)
+  Query Params:
+    - categoryId (optional, number|string, default: 52)
+
+  Example Request:
+    GET /api/public/drug-consumable/drug-wise-stock/items?categoryId=52
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "count": 1,
+    "data": [
+      {
+        "itemId": 5001,
+        "itemCode": "D1001",
+        "itemName": "Paracetamol",
+        "strength": "500mg",
+        "displayName": "D1001 - Paracetamol-500mg"
+      }
+    ]
+  }
+
+4.3 Get Drug-wise Warehouse Stock vs Current F.Y. Issuance
+  Method : GET
+  URL    : /api/public/drug-consumable/drug-wise-stock
+  Request Body: None (GET request)
+  Query Params:
+    - itemId (REQUIRED, number|string, cannot be empty or "0")
+    - search (optional, string): Filters warehouseName
+    - page   (optional, number, default: 1)
+    - limit  (optional, number, default: 50, max: 500)
+    - offset (optional, number, used when page is omitted)
+
+  Example Request:
+    GET /api/public/drug-consumable/drug-wise-stock?itemId=5001&page=1&limit=50
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "asOnDate": "07-12-2026",
+    "drugName": "D1001 - Paracetamol-500mg",
+    "drug": {
+      "itemId": 5001,
+      "itemCode": "D1001",
+      "itemName": "Paracetamol",
+      "strength": "500mg",
+      "sku": "TAB",
+      "displayName": "D1001 - Paracetamol-500mg"
+    },
+    "note": "The Available Stock Fig. are in units; For tablet/capsul => each unit equal to 100 tablet/capsul. For other dosage form, each unit equal to each piece.",
+    "totals": {
+      "readyForIssue": 3200,
+      "pending": 250,
+      "issueQty": 900
+    },
+    "count": 28,
+    "page": 1,
+    "limit": 50,
+    "total": 28,
+    "totalPages": 1,
+    "hasMore": false,
+    "nextPage": null,
+    "pagination": {
+      "page": 1,
+      "limit": 50,
+      "offset": 0,
+      "total": 28,
+      "totalPages": 1,
+      "hasMore": false,
+      "nextPage": null
+    },
+    "data": [
+      {
+        "sNo": 1,
+        "warehouseName": "Bilaspur Warehouse",
+        "itemCode": "D1001",
+        "itemName": "Paracetamol-500mg",
+        "sku": "TAB",
+        "readyForIssue": 1200,
+        "pending": 100,
+        "issueQty": 400
+      }
+    ]
+  }
+
+  Error Response (400 Bad Request - missing itemId):
+  {
+    "success": false,
+    "message": "itemId query parameter is required"
+  }
+
+
+--------------------------------------------------------------------------------
+PAGE 5: CGMSC DRUG ISSUE REPORT (Legacy: Cgmsc_Facility_Issue_Summary.aspx)
+--------------------------------------------------------------------------------
+
+5.1 Get Drug Dropdown Options
+  Method : GET
+  URL    : /api/public/drug-consumable/facility-issue-summary/dropdowns
+  Request Body: None (GET request)
+  Query Params: None
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "data": {
+      "drugs": [
+        {
+          "itemCode": "all",
+          "itemName": "--Select Drug--",
+          "displayName": "--Select Drug--"
+        },
+        {
+          "itemCode": "D1001",
+          "itemName": "Paracetamol",
+          "displayName": "D1001-Paracetamol"
+        }
+      ]
+    }
+  }
+
+5.2 Get CGMSC Facility Issue Summary (Paginated / Infinite Scroll)
+  Method : GET
+  URL    : /api/public/drug-consumable/facility-issue-summary
+  Request Body: None (GET request)
+  Query Params:
+    - fromDate / startDate (optional, DD-MM-YYYY, DD/MM/YYYY, or YYYY-MM-DD; defaults to today when both fromDate & toDate omitted)
+    - toDate   / endDate   (optional, DD-MM-YYYY, DD/MM/YYYY, or YYYY-MM-DD; defaults to today when both fromDate & toDate omitted)
+    - itemCode / drugCode  (optional, string): Filters specific itemCode (ignored if "0" or "all")
+    - search               (optional, string): Filters itemCode or itemName
+    - page                 (optional, number, default: 1)
+    - limit                (optional, number, default: 50, max: 500)
+    - offset               (optional, number, used when page is omitted)
+
+  Example Request:
+    GET /api/public/drug-consumable/facility-issue-summary?fromDate=01-12-2026&toDate=07-12-2026&itemCode=D106&page=1&limit=50
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "fromDate": "01-12-2026",
+    "toDate": "07-12-2026",
+    "count": 50,
+    "page": 1,
+    "limit": 50,
+    "total": 65,
+    "totalPages": 2,
+    "hasMore": true,
+    "nextPage": 2,
+    "pagination": {
+      "page": 1,
+      "limit": 50,
+      "offset": 0,
+      "total": 65,
+      "totalPages": 2,
+      "hasMore": true,
+      "nextPage": 2
+    },
+    "data": [
+      {
+        "sNo": 1,
+        "itemCode": "D106",
+        "itemName": "Cetrizine Tablet IP",
+        "strength": "10 mg",
+        "unit": "10 X 10",
+        "totalRequestedQty": 200,
+        "totalIssuedQty": 180
+      }
+    ]
+  }
+
+  Error Response (400 Bad Request - invalid or reversed date):
+  {
+    "success": false,
+    "message": "Invalid fromDate format. Expected DD-MM-YYYY or YYYY-MM-DD."
+  }
+
+
+--------------------------------------------------------------------------------
+PAGE 6: DETAILS OF RATE CONTRACT (Legacy: RC_reprot.aspx)
+--------------------------------------------------------------------------------
+
+6.1 Get Rate Contract Extract Summary (Category-wise Valid RC Item Count)
+  Method : GET
+  URL    : /api/public/drug-consumable/rate-contract/summary
+  Request Body: None (GET request)
+  Query Params: None
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "count": 2,
+    "totalValidItems": 460,
+    "data": [
+      {
+        "sNo": 1,
+        "categoryId": 52,
+        "categoryName": "DRUGS",
+        "nos": 320
+      },
+      {
+        "sNo": 2,
+        "categoryId": 54,
+        "categoryName": "SURGICAL",
+        "nos": 140
+      }
+    ]
+  }
+
+6.2 Get Category Dropdown Options
+  Method : GET
+  URL    : /api/public/drug-consumable/rate-contract/dropdowns
+  Request Body: None (GET request)
+  Query Params: None
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "data": {
+      "categories": [
+        {
+          "categoryId": "all",
+          "categoryName": "All Categories",
+          "nos": 460
+        },
+        {
+          "categoryId": 52,
+          "categoryName": "DRUGS",
+          "nos": 320
+        },
+        {
+          "categoryId": 54,
+          "categoryName": "SURGICAL",
+          "nos": 140
+        }
+      ]
+    }
+  }
+
+6.3 Get Rate Contract Details (Paginated / Infinite Scroll)
+  Method : GET
+  URL    : /api/public/drug-consumable/rate-contract
+  Request Body: None (GET request)
+  Query Params:
+    - categoryId (optional, number|string, default: "all"): Filters specific categoryId (or excludes 62 when "all"/"0"/omitted)
+    - search     (optional, string): Filters itemCode, itemName, schemeName, supplierName, or groupName
+    - page       (optional, number, default: 1)
+    - limit      (optional, number, default: 50, max: 500)
+    - offset     (optional, number, used when page is omitted)
+
+  Example Request:
+    GET /api/public/drug-consumable/rate-contract?categoryId=52&page=1&limit=50
+
+  Response Body (200 OK):
+  {
+    "success": true,
+    "count": 50,
+    "page": 1,
+    "limit": 50,
+    "total": 120,
+    "totalPages": 3,
+    "hasMore": true,
+    "nextPage": 2,
+    "pagination": {
+      "page": 1,
+      "limit": 50,
+      "offset": 0,
+      "total": 120,
+      "totalPages": 3,
+      "hasMore": true,
+      "nextPage": 2
+    },
+    "data": [
+      {
+        "sNo": 1,
+        "itemId": 5001,
+        "categoryId": 52,
+        "categoryName": "DRUGS",
+        "schemeName": "TENDER-2026-01",
+        "itemCode": "D1001",
+        "itemName": "Paracetamol Tablet",
+        "itemTypeName": "TABLET",
+        "strength": "500mg",
+        "unit": "10 X 10",
+        "basicRate": 12.5,
+        "tax": 5,
+        "rcDuration": "24 Months",
+        "rcStart": "01-01-2026",
+        "rcEndDate": "31-12-2027",
+        "groupName": "ANALGESICS",
+        "supplierName": "ABC Pharma"
+      }
+    ]
+  }
+================================================================================
