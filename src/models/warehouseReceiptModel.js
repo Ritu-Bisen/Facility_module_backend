@@ -5,9 +5,9 @@ async function getWarehouseIndents(facilityId, accYear) {
     let query = `
         SELECT 
             w.WarehouseName as "warehouse",
-            i.RequestDocNo as "indentNo",
+            COALESCE(i.RequestDocNo, n.NOCNumber) as "indentNo",
             i.IndentID as "indentId",
-            TO_CHAR(i.RequestDate, 'DD-MM-YYYY') as "indentDate",
+            TO_CHAR(COALESCE(i.RequestDate, n.NOCDate, i.IndentDate), 'DD-MM-YYYY') as "indentDate",
             i.IndentNo as "whIssueNo",
             TO_CHAR(i.IndentDate, 'DD-MM-YYYY') as "whIssueDate",
             CASE 
@@ -25,7 +25,8 @@ async function getWarehouseIndents(facilityId, accYear) {
             case when r.facreceiptdate is null and del.DROPDATE is not null then round(sysdate-CAST(del.DROPDATE AS DATE)) else 0 end as "noOfDaysSinceDeliveredNotReceived"
         FROM tbIndents i
         LEFT JOIN masWarehouses w ON i.WarehouseID = w.WarehouseID
-        INNER JOIN masAccYearSettings y ON (i.RequestDate BETWEEN y.StartDate AND y.EndDate)
+        LEFT JOIN masCGMSCNOC n ON n.NOCID = i.NOCID
+        INNER JOIN masAccYearSettings y ON (TRUNC(COALESCE(i.RequestDate, n.NOCDate, i.IndentDate)) BETWEEN TRUNC(y.StartDate) AND TRUNC(y.EndDate))
         LEFT JOIN tbFacilityReceipts r ON r.IndentID = i.IndentID
         LEFT JOIN (
             SELECT tbb.indentid as IndID, tbi.DROPDATE 
@@ -38,7 +39,7 @@ async function getWarehouseIndents(facilityId, accYear) {
         WHERE i.FacilityID = :facilityId
           AND y.ACCYRSETID = :accYear
           AND i.Status NOT IN ('I', 'D')
-        ORDER BY i.RequestDate DESC, r.FacReceiptDate DESC
+        ORDER BY COALESCE(i.RequestDate, n.NOCDate, i.IndentDate) DESC, i.IndentID DESC, r.FacReceiptDate DESC
     `;
     const params = { facilityId, accYear };
     try {

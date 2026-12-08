@@ -343,13 +343,15 @@ async function getCmhoDrugs(districtId, finYearId) {
     const fyId = Number(finYearId) || 547;
 
     const query = `
-      SELECT DISTINCT m.itemid AS "itemId",
+      SELECT m.itemid AS "itemId",
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
              m.strength1 AS "strength",
+             NVL(MAX(NULLIF(a.rate, 0)), NVL(MAX(vr.singlerate), 0)) AS "rate",
              (m.itemcode || '-' || m.itemname) AS "displayName"
       FROM anualindent a
       INNER JOIN masitems m ON m.itemid = a.itemid
+      LEFT OUTER JOIN v_itemrate vr ON vr.itemid = m.itemid
       WHERE a.accyrsetid = :fyId 
         AND a.facilityid IN (
           SELECT fm.facilityid 
@@ -364,6 +366,7 @@ async function getCmhoDrugs(districtId, finYearId) {
             AND fm.isactive = 1
             AND ft.facilitytypeid IN (369, 352, 353, 354, 356, 357, 358, 365, 381)
         )
+      GROUP BY m.itemid, m.itemcode, m.itemname, m.strength1
       ORDER BY (m.itemcode || '-' || m.itemname)
     `;
 
@@ -373,6 +376,7 @@ async function getCmhoDrugs(districtId, finYearId) {
       itemCode: r.itemCode || r.ITEMCODE,
       itemName: r.itemName || r.ITEMNAME,
       strength: r.strength || r.STRENGTH || '',
+      rate: Number(r.rate ?? r.RATE ?? 0),
       displayName: r.displayName || r.DISPLAYNAME
     }));
   } catch (error) {
@@ -391,6 +395,7 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
 
     const query = `
       SELECT 1 AS SlNo,
+             MAX(NVL(rate, 0)) AS "rate",
              ROUND(NVL(SUM(cmhoapprovedqty), 0), 0) AS "cmhoApprovedQty",
              ROUND(NVL(SUM(BMOapr), 0), 0) AS "bmoApr",
              ROUND(NVL(SUM(BMOCunsomeQty), 0), 0) AS "bmoConsumeQty",
@@ -411,7 +416,7 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
              ROUND(NVL(SUM(UHWCCunsomeQty), 0), 0) AS "uhwcConsumeQty",
              ROUND(NVL(SUM(UHWCCURRENTSTOCK), 0), 0) AS "uhwcCurrentStock"
       FROM (
-        SELECT SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                NVL(SUM(a.BMOApprovedQty),0) BMOapr,
                NVL(SUM(a.PROJECTEDCONSUMPTION),0) BMOCunsomeQty,
                NVL(SUM(a.CURRENTSTOCK),0) BMOCURRENTSTOCK,
@@ -426,9 +431,9 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
         INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid 
         WHERE ai.chcapprove='C' AND mf.districtid = :distId AND a.itemid = :itmId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (356,358)
         
-        UNION
+        UNION ALL
         
-        SELECT SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY),0) DHSapr,
                NVL(SUM(a.PROJECTEDCONSUMPTION),0) DHSCunsomeQty,
@@ -442,9 +447,9 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
         INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid 
         WHERE a.status='C' AND mf.districtid = :distId AND a.itemid = :itmId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (352)
         
-        UNION
+        UNION ALL
         
-        SELECT SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY),0) CMHOapr,
@@ -458,9 +463,9 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
         INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid 
         WHERE a.status='C' AND mf.districtid = :distId AND a.itemid = :itmId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (353)
         
-        UNION
+        UNION ALL
         
-        SELECT SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
@@ -474,9 +479,9 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
         INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid 
         WHERE a.status='C' AND mf.districtid = :distId AND a.itemid = :itmId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (365)
         
-        UNION
+        UNION ALL
         
-        SELECT SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
@@ -490,9 +495,9 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
         INNER JOIN masfacilitytypes ms ON ms.facilitytypeid=mf.facilitytypeid 
         WHERE a.status='C' AND mf.districtid = :distId AND a.itemid = :itmId AND a.accyrsetid = :fyId AND ms.facilitytypeid IN (369)
         
-        UNION
+        UNION ALL
         
-        SELECT SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
@@ -539,19 +544,27 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
     `;
     const facRes = await db.execute(facQuery, { fyId, itmId, distId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }).catch(() => ({ rows: [] }));
     const itemRes = await db.execute(
-      `SELECT itemcode AS "itemCode", itemname AS "itemName", strength1 AS "strength" FROM masitems WHERE itemid = :itmId`,
+      `SELECT m.itemcode AS "itemCode", m.itemname AS "itemName", m.strength1 AS "strength", NVL(vr.singlerate, 0) AS "rate"
+       FROM masitems m
+       LEFT OUTER JOIN v_itemrate vr ON vr.itemid = m.itemid
+       WHERE m.itemid = :itmId`,
       { itmId },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     ).catch(() => ({ rows: [] }));
     const itemMetaRow = itemRes.rows?.[0] || {};
+    const resolvedRate = Number(row.rate || row.RATE || 0) > 0
+      ? Number(row.rate || row.RATE || 0)
+      : Number(itemMetaRow.rate || itemMetaRow.RATE || 0);
 
     return {
       itemMeta: {
         itemCode: itemMetaRow.itemCode || itemMetaRow.ITEMCODE || '',
         itemName: itemMetaRow.itemName || itemMetaRow.ITEMNAME || '',
-        strength: itemMetaRow.strength || itemMetaRow.STRENGTH || ''
+        strength: itemMetaRow.strength || itemMetaRow.STRENGTH || '',
+        rate: resolvedRate
       },
       categoryData: {
+        rate: resolvedRate,
         bmoApr: Number(row.bmoApr || 0),
         bmoConsumeQty: Number(row.bmoConsumeQty || 0),
         bmoCurrentStock: Number(row.bmoCurrentStock || 0),
@@ -603,6 +616,10 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
              m.strength1 AS "strength",
+             CASE
+               WHEN MAX(NVL(x.rate, 0)) > 0 THEN MAX(NVL(x.rate, 0))
+               ELSE NVL(MAX(vr.singlerate), 0)
+             END AS "rate",
              ROUND(NVL(SUM(cmhoapprovedqty), 0), 0) AS "cmhoApprovedQty",
              ROUND(NVL(SUM(BMOapr), 0), 0) AS "bmoApr",
              ROUND(NVL(SUM(BMOCunsomeQty), 0), 0) AS "bmoConsumeQty",
@@ -624,7 +641,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
              ROUND(NVL(SUM(UHWCCURRENTSTOCK), 0), 0) AS "uhwcCurrentStock",
              MAX(NVL(rem.remarks, '')) AS "remarks"
       FROM (
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                NVL(SUM(a.BMOApprovedQty),0) BMOapr,
                NVL(SUM(a.PROJECTEDCONSUMPTION),0) BMOCunsomeQty,
                NVL(SUM(a.CURRENTSTOCK),0) BMOCURRENTSTOCK,
@@ -642,7 +659,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY),0) DHSapr,
                NVL(SUM(a.PROJECTEDCONSUMPTION),0) DHSCunsomeQty,
@@ -659,7 +676,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY),0) CMHOapr,
@@ -676,7 +693,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
@@ -693,7 +710,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
@@ -710,7 +727,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty,
                0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
@@ -726,6 +743,8 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
         GROUP BY a.itemid
       ) x
       INNER JOIN masitems m ON m.itemid = x.itemid
+      LEFT OUTER JOIN masitemcategories mt ON mt.categoryid = m.categoryid
+      LEFT OUTER JOIN v_itemrate vr ON vr.itemid = m.itemid
       LEFT OUTER JOIN (
         SELECT itemid, MAX(NVL(remarks, '')) AS remarks
         FROM annualindentremark
@@ -733,7 +752,13 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
         GROUP BY itemid
       ) rem ON rem.itemid = m.itemid
       GROUP BY m.itemid, m.itemcode, m.itemname, m.strength1
-      ORDER BY (m.itemcode || '-' || m.itemname)
+      ORDER BY
+        CASE
+          WHEN MAX(mt.mcid) = 1 OR MAX(m.categoryid) = 52 THEN 1
+          WHEN MAX(mt.mcid) = 2 OR MAX(m.categoryid) IN (53, 54, 55, 56, 63, 65, 66) THEN 2
+          ELSE 3
+        END,
+        (m.itemcode || '-' || m.itemname)
     `;
 
     const result = await db.execute(query, { distId, fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
@@ -742,7 +767,9 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
       itemCode: row.itemCode || row.ITEMCODE || '',
       itemName: row.itemName || row.ITEMNAME || '',
       strength: row.strength || row.STRENGTH || '',
+      rate: Number(row.rate ?? row.RATE ?? 0),
       categoryData: {
+        rate: Number(row.rate ?? row.RATE ?? 0),
         bmoApr: Number(row.bmoApr || 0),
         bmoConsumeQty: Number(row.bmoConsumeQty || 0),
         bmoCurrentStock: Number(row.bmoCurrentStock || 0),
@@ -1039,6 +1066,10 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
              m.itemid AS "itemId",
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
+             CASE
+               WHEN MAX(NVL(x.rate, 0)) > 0 THEN MAX(NVL(x.rate, 0))
+               ELSE NVL(MAX(vr.singlerate), 0)
+             END AS "rate",
              NVL(SUM(cmhoapprovedqty), 0) AS "cmhoApprovedQty",
              SUM(BMOapr) AS "bmoApr",
              SUM(BMOCunsomeQty) AS "bmoConsumeQty",
@@ -1059,7 +1090,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
              SUM(UPHCCunsomeQty) AS "uphcConsumeQty",
              SUM(UPHCCURRENTSTOCK) AS "uphcCurrentStock"
       FROM (
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty, NVL(SUM(a.BMOApprovedQty), 0) BMOapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) BMOCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) BMOCURRENTSTOCK,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty, NVL(SUM(a.BMOApprovedQty), 0) BMOapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) BMOCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) BMOCURRENTSTOCK,
                0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK, 0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK, 0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK, 0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK,
                0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
         FROM Anualindent a  
@@ -1071,7 +1102,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY), 0) UPHCapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) UPHCCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) UPHCCURRENTSTOCK, 
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK, 0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK, 0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK, 0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
         FROM Anualindent a 
@@ -1082,7 +1113,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK, 
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK, 
                NVL(SUM(a.FACILITYINDENTQTY), 0) DHSapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) DHSCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) DHSCURRENTSTOCK, 
                0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK, 0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK, 0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
         FROM Anualindent a 
@@ -1093,7 +1124,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK, 0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK, 0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY), 0) CMHOapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) CMHOCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) CMHOCURRENTSTOCK, 
                0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK, 0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
         FROM Anualindent a 
@@ -1104,7 +1135,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK, 0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
                NVL(SUM(a.FACILITYINDENTQTY), 0) CHapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) CHCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) CHCURRENTSTOCK, 0 UHWCapr, 0 UHWCCunsomeQty, 0 UHWCCURRENTSTOCK
         FROM Anualindent a 
@@ -1115,7 +1146,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
 
         UNION ALL
 
-        SELECT a.itemid, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
+        SELECT a.itemid, MAX(NVL(a.rate, 0)) rate, SUM(a.cmhoapprovedqty) cmhoapprovedqty, 0 BMOapr, 0 BMOCunsomeQty, 0 BMOCURRENTSTOCK, 0 UPHCapr, 0 UPHCCunsomeQty, 0 UPHCCURRENTSTOCK,
                0 DHSapr, 0 DHSCunsomeQty, 0 DHSCURRENTSTOCK, 0 CMHOapr, 0 CMHOCunsomeQty, 0 CMHOCURRENTSTOCK,
                0 CHapr, 0 CHCunsomeQty, 0 CHCURRENTSTOCK, NVL(SUM(a.FACILITYINDENTQTY), 0) UHWCapr, NVL(SUM(a.PROJECTEDCONSUMPTION), 0) UHWCCunsomeQty, NVL(SUM(a.CURRENTSTOCK), 0) UHWCCURRENTSTOCK
         FROM Anualindent a 
@@ -1125,36 +1156,51 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
         GROUP BY a.itemid
       ) x 
       INNER JOIN masitems m ON m.itemid = x.itemid
+      LEFT OUTER JOIN masitemcategories mt ON mt.categoryid = m.categoryid
+      LEFT OUTER JOIN v_itemrate vr ON vr.itemid = m.itemid
       GROUP BY m.itemid, m.itemcode, m.itemname 
-      ORDER BY m.itemid
+      ORDER BY
+        CASE
+          WHEN MAX(mt.mcid) = 1 OR MAX(m.categoryid) = 52 THEN 1
+          WHEN MAX(mt.mcid) = 2 OR MAX(m.categoryid) IN (53, 54, 55, 56, 63, 65, 66) THEN 2
+          ELSE 3
+        END,
+        m.itemcode,
+        m.itemname
     `;
 
     const res = await db.execute(query, { distId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    return (res.rows || []).map((r, idx) => ({
-      slNo: idx + 1,
-      itemId: r.itemId,
-      itemCode: r.itemCode,
-      itemName: r.itemName,
-      cmhoApprovedQty: r.cmhoApprovedQty || 0,
-      bmoApr: r.bmoApr || 0,
-      bmoConsumeQty: r.bmoConsumeQty || 0,
-      bmoCurrentStock: r.bmoCurrentStock || 0,
-      uphcApr: r.uphcApr || 0,
-      uphcConsumeQty: r.uphcConsumeQty || 0,
-      uphcCurrentStock: r.uphcCurrentStock || 0,
-      dhsApr: r.dhsApr || 0,
-      dhsConsumeQty: r.dhsConsumeQty || 0,
-      dhsCurrentStock: r.dhsCurrentStock || 0,
-      cmhoApr: r.cmhoApr || 0,
-      cmhoConsumeQty: r.cmhoConsumeQty || 0,
-      cmhoCurrentStock: r.cmhoCurrentStock || 0,
-      chApr: r.chApr || 0,
-      chConsumeQty: r.chConsumeQty || 0,
-      chCurrentStock: r.chCurrentStock || 0,
-      uhwcApr: r.uhwcApr || 0,
-      uhwcConsumeQty: r.uhwcConsumeQty || 0,
-      uhwcCurrentStock: r.uhwcCurrentStock || 0
-    }));
+    return (res.rows || []).map((r, idx) => {
+      const rate = Number(r.rate ?? r.RATE ?? 0);
+      const cmhoApprovedQty = Number(r.cmhoApprovedQty || 0);
+      return {
+        slNo: idx + 1,
+        itemId: r.itemId,
+        itemCode: r.itemCode,
+        itemName: r.itemName,
+        rate,
+        cmhoApprovedQty,
+        cmhoApprovedValue: Number((cmhoApprovedQty * rate).toFixed(2)),
+        bmoApr: r.bmoApr || 0,
+        bmoConsumeQty: r.bmoConsumeQty || 0,
+        bmoCurrentStock: r.bmoCurrentStock || 0,
+        uphcApr: r.uphcApr || 0,
+        uphcConsumeQty: r.uphcConsumeQty || 0,
+        uphcCurrentStock: r.uphcCurrentStock || 0,
+        dhsApr: r.dhsApr || 0,
+        dhsConsumeQty: r.dhsConsumeQty || 0,
+        dhsCurrentStock: r.dhsCurrentStock || 0,
+        cmhoApr: r.cmhoApr || 0,
+        cmhoConsumeQty: r.cmhoConsumeQty || 0,
+        cmhoCurrentStock: r.cmhoCurrentStock || 0,
+        chApr: r.chApr || 0,
+        chConsumeQty: r.chConsumeQty || 0,
+        chCurrentStock: r.chCurrentStock || 0,
+        uhwcApr: r.uhwcApr || 0,
+        uhwcConsumeQty: r.uhwcConsumeQty || 0,
+        uhwcCurrentStock: r.uhwcCurrentStock || 0
+      };
+    });
   } catch (error) {
     console.error('Error in getCmhoSummaryReport:', error);
     return [];
