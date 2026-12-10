@@ -251,7 +251,7 @@ test('CMHO Preapproval Report paginated model, controller, and routes', async (t
     assert.ok(hasFilterRoute, 'GET /preapproval-report-filters route should be registered');
   });
 
-  await t.test('getCmhoDrugs and getCmhoAllItemsApprovalData include item strength', async (st) => {
+  await t.test('getCmhoDrugs, getCmhoItemApprovalData, and getCmhoAllItemsApprovalData include item strength and categoryName', async (st) => {
     const queries = [];
     st.mock.method(db, 'execute', async (sql) => {
       queries.push(sql);
@@ -262,6 +262,7 @@ test('CMHO Preapproval Report paginated model, controller, and routes', async (t
             itemCode: 'D452',
             itemName: 'Ranitidine HCL Tablet IP',
             strength: '150mg',
+            categoryName: 'DRUGS',
             displayName: 'D452-Ranitidine HCL Tablet IP',
             cmhoApprovedQty: 900000
           }
@@ -271,12 +272,27 @@ test('CMHO Preapproval Report paginated model, controller, and routes', async (t
 
     const drugs = await cmhoModel.getCmhoDrugs(22, 547);
     assert.strictEqual(drugs[0].strength, '150mg');
+    assert.strictEqual(drugs[0].categoryName, 'DRUGS');
     assert.ok(queries[0].includes('m.strength1 AS "strength"'));
+    assert.ok(queries[0].includes('NVL(MAX(mt.categoryname), \'\') AS "categoryName"'));
+
+    const singleItem = await cmhoModel.getCmhoItemApprovalData(22, 547, 10, 101);
+    assert.strictEqual(singleItem.itemMeta.categoryName, 'DRUGS');
 
     const allItems = await cmhoModel.getCmhoAllItemsApprovalData(22, 547, 101);
     assert.strictEqual(allItems[0].itemCode, 'D452');
     assert.strictEqual(allItems[0].itemName, 'Ranitidine HCL Tablet IP');
     assert.strictEqual(allItems[0].strength, '150mg');
-    assert.ok(queries[queries.length - 1].includes('GROUP BY m.itemid, m.itemcode, m.itemname, m.strength1'));
+    assert.strictEqual(allItems[0].categoryName, 'DRUGS');
+    const allItemsSql = queries[queries.length - 1];
+    assert.ok(allItemsSql.includes('GROUP BY m.itemid, m.itemcode, m.itemname, m.strength1'));
+    assert.ok(allItemsSql.includes('NVL(MAX(mt.categoryname), \'\') AS "categoryName"'));
+    assert.ok(allItemsSql.includes('NVL(MAX(mt.categoryname), \'\'),'));
+
+    const summaryItems = await cmhoModel.getCmhoSummaryReport(22, 101, 547);
+    assert.strictEqual(summaryItems[0].categoryName, 'DRUGS');
+    const summarySql = queries[queries.length - 1];
+    assert.ok(summarySql.includes('NVL(MAX(mt.categoryname), \'\') AS "categoryName"'));
+    assert.ok(summarySql.includes('NVL(MAX(mt.categoryname), \'\'),'));
   });
 });

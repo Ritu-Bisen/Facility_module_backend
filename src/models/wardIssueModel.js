@@ -710,8 +710,7 @@ module.exports.getReturnsWards = getReturnsWards;
 module.exports.getReturnsReceiptsList = getReturnsReceiptsList;
 
 async function getPrintDetails(issueId, facilityId) {
-    const db = require('../config/db');
-    // 1. Get header info
+    // 1. Get header info, items, and all allocated batches in parallel (3 queries total instead of N+2)
     const headerQuery = `
         Select 
             a.IssueID,
@@ -734,11 +733,7 @@ async function getPrintDetails(issueId, facilityId) {
         Inner Join masDistricts d on (d.StateID=c.StateID and d.DistrictID=fac.DistrictID)
         Where a.IssueID = :issueId and a.FacilityID = :facilityId
     `;
-    const headerResult = await db.execute(headerQuery, { issueId, facilityId });
-    if (headerResult.rows.length === 0) return null;
-    const header = headerResult.rows[0];
 
-    // 2. Get items
     const itemsQuery = `
         Select 
             a.IssueItemID,
@@ -755,12 +750,61 @@ async function getPrintDetails(issueId, facilityId) {
         Where a.IssueID = :issueId
         Order by a.IssueItemID
     `;
-    const itemsResult = await db.execute(itemsQuery, { issueId });
-    const items = itemsResult.rows;
 
-    // 3. Get allocated batches for each item
-    const itemsWithBatches = [];
-    for (const item of items) {
+    const batchesQuery = `
+        SELECT
+            a.IssueItemID,
+            rb.BatchNo,
+            rb.MfgDate,
+            rb.ExpDate,
+            NVL(a.IssueQty, 0) AS IssueQty,
+            NVL(mr.locationno, '0') AS StockLocation
+        FROM tbfacilityoutwards a
+        INNER JOIN tbFacilityIssueItems fii
+            ON fii.IssueItemID = a.IssueItemID
+        INNER JOIN tbFacilityReceiptBatches rb
+            ON rb.inwno = a.inwno
+            AND rb.facreceiptitemid = a.facreceiptitemid
+        LEFT JOIN masracks mr
+            ON TO_CHAR(mr.rackid) = rb.StockLocation
+        WHERE fii.IssueID = :issueId
+        ORDER BY a.IssueItemID, rb.expdate
+    `;
+
+    const [headerResult, itemsResult, batchesResult] = await Promise.all([
+        db.execute(headerQuery, { issueId, facilityId }),
+        db.execute(itemsQuery, { issueId }),
+        db.execute(batchesQuery, { issueId })
+    ]);
+
+    if (!headerResult?.rows || headerResult.rows.length === 0) return null;
+    const header = headerResult.rows[0];
+    const items = itemsResult?.rows || [];
+
+    const batchesByItemId = new Map();
+    for (const b of (batchesResult?.rows || [])) {
+        const issueItemId = Array.isArray(b) ? b[0] : (b.ISSUEITEMID || b.issueItemId);
+        const batchObj = Array.isArray(b) ? {
+            BatchNo: b[1],
+            MfgDate: b[2],
+            ExpDate: b[3],
+            IssueQty: b[4],
+            StockLocation: b[5]
+        } : {
+            BatchNo: b.BATCHNO || b.batchNo,
+            MfgDate: b.MFGDATE || b.mfgDate,
+            ExpDate: b.EXPDATE || b.expDate,
+            IssueQty: b.ISSUEQTY || b.issueQty,
+            StockLocation: b.STOCKLOCATION || b.stockLocation
+        };
+        const key = String(issueItemId);
+        if (!batchesByItemId.has(key)) {
+            batchesByItemId.set(key, []);
+        }
+        batchesByItemId.get(key).push(batchObj);
+    }
+
+    const itemsWithBatches = items.map(item => {
         const itemObj = Array.isArray(item) ? {
             IssueItemID: item[0],
             ItemID: item[1],
@@ -782,42 +826,9 @@ async function getPrintDetails(issueId, facilityId) {
             Allotted: item.ALLOTTED || item.allotted,
             CurrentStock: item.CURRENTSTOCK || item.currentStock
         };
-
-        const batchesQuery = `
-            SELECT
-                rb.BatchNo,
-                rb.MfgDate,
-                rb.ExpDate,
-                NVL(a.IssueQty,0) IssueQty,
-                NVL(mr.locationno,'0') StockLocation
-            FROM tbfacilityoutwards a
-            INNER JOIN tbFacilityReceiptBatches rb
-                ON rb.inwno = a.inwno
-                AND rb.facreceiptitemid = a.facreceiptitemid
-            LEFT JOIN masracks mr
-                ON TO_CHAR(mr.rackid) = rb.StockLocation
-            WHERE a.IssueItemID = :issueItemId
-            ORDER BY rb.expdate
-        `;
-        const batchesResult = await db.execute(batchesQuery, { issueItemId: itemObj.IssueItemID });
-        itemObj.batches = batchesResult.rows.map(b => {
-            return Array.isArray(b) ? {
-                BatchNo: b[0],
-                MfgDate: b[1],
-                ExpDate: b[2],
-                IssueQty: b[3],
-                StockLocation: b[4]
-            } : {
-                BatchNo: b.BATCHNO || b.batchNo,
-                MfgDate: b.MFGDATE || b.mfgDate,
-                ExpDate: b.EXPDATE || b.expDate,
-                IssueQty: b.ISSUEQTY || b.issueQty,
-                StockLocation: b.STOCKLOCATION || b.stockLocation
-            };
-        });
-
-        itemsWithBatches.push(itemObj);
-    }
+        itemObj.batches = batchesByItemId.get(String(itemObj.IssueItemID)) || [];
+        return itemObj;
+    });
 
     const headerObj = Array.isArray(header) ? {
         IssueID: header[0],

@@ -347,10 +347,12 @@ async function getCmhoDrugs(districtId, finYearId) {
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
              m.strength1 AS "strength",
+             NVL(MAX(mt.categoryname), '') AS "categoryName",
              NVL(MAX(NULLIF(a.rate, 0)), NVL(MAX(vr.singlerate), 0)) AS "rate",
              (m.itemcode || '-' || m.itemname) AS "displayName"
       FROM anualindent a
       INNER JOIN masitems m ON m.itemid = a.itemid
+      LEFT OUTER JOIN masitemcategories mt ON mt.categoryid = m.categoryid
       LEFT OUTER JOIN v_itemrate vr ON vr.itemid = m.itemid
       WHERE a.accyrsetid = :fyId 
         AND a.facilityid IN (
@@ -376,6 +378,7 @@ async function getCmhoDrugs(districtId, finYearId) {
       itemCode: r.itemCode || r.ITEMCODE,
       itemName: r.itemName || r.ITEMNAME,
       strength: r.strength || r.STRENGTH || '',
+      categoryName: r.categoryName || r.CATEGORYNAME || '',
       rate: Number(r.rate ?? r.RATE ?? 0),
       displayName: r.displayName || r.DISPLAYNAME
     }));
@@ -544,8 +547,11 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
     `;
     const facRes = await db.execute(facQuery, { fyId, itmId, distId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }).catch(() => ({ rows: [] }));
     const itemRes = await db.execute(
-      `SELECT m.itemcode AS "itemCode", m.itemname AS "itemName", m.strength1 AS "strength", NVL(vr.singlerate, 0) AS "rate"
+      `SELECT m.itemcode AS "itemCode", m.itemname AS "itemName", m.strength1 AS "strength",
+              NVL(mt.categoryname, '') AS "categoryName",
+              NVL(vr.singlerate, 0) AS "rate"
        FROM masitems m
+       LEFT OUTER JOIN masitemcategories mt ON mt.categoryid = m.categoryid
        LEFT OUTER JOIN v_itemrate vr ON vr.itemid = m.itemid
        WHERE m.itemid = :itmId`,
       { itmId },
@@ -561,6 +567,7 @@ async function getCmhoItemApprovalData(districtId, finYearId, itemId, usrFacilit
         itemCode: itemMetaRow.itemCode || itemMetaRow.ITEMCODE || '',
         itemName: itemMetaRow.itemName || itemMetaRow.ITEMNAME || '',
         strength: itemMetaRow.strength || itemMetaRow.STRENGTH || '',
+        categoryName: itemMetaRow.categoryName || itemMetaRow.CATEGORYNAME || '',
         rate: resolvedRate
       },
       categoryData: {
@@ -616,6 +623,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
              m.strength1 AS "strength",
+             NVL(MAX(mt.categoryname), '') AS "categoryName",
              CASE
                WHEN MAX(NVL(x.rate, 0)) > 0 THEN MAX(NVL(x.rate, 0))
                ELSE NVL(MAX(vr.singlerate), 0)
@@ -758,6 +766,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
           WHEN MAX(mt.mcid) = 2 OR MAX(m.categoryid) IN (53, 54, 55, 56, 63, 65, 66) THEN 2
           ELSE 3
         END,
+        NVL(MAX(mt.categoryname), ''),
         (m.itemcode || '-' || m.itemname)
     `;
 
@@ -767,6 +776,7 @@ async function getCmhoAllItemsApprovalData(districtId, finYearId, usrFacilityId)
       itemCode: row.itemCode || row.ITEMCODE || '',
       itemName: row.itemName || row.ITEMNAME || '',
       strength: row.strength || row.STRENGTH || '',
+      categoryName: row.categoryName || row.CATEGORYNAME || '',
       rate: Number(row.rate ?? row.RATE ?? 0),
       categoryData: {
         rate: Number(row.rate ?? row.RATE ?? 0),
@@ -1066,6 +1076,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
              m.itemid AS "itemId",
              m.itemcode AS "itemCode",
              m.itemname AS "itemName",
+             NVL(MAX(mt.categoryname), '') AS "categoryName",
              CASE
                WHEN MAX(NVL(x.rate, 0)) > 0 THEN MAX(NVL(x.rate, 0))
                ELSE NVL(MAX(vr.singlerate), 0)
@@ -1165,6 +1176,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
           WHEN MAX(mt.mcid) = 2 OR MAX(m.categoryid) IN (53, 54, 55, 56, 63, 65, 66) THEN 2
           ELSE 3
         END,
+        NVL(MAX(mt.categoryname), ''),
         m.itemcode,
         m.itemname
     `;
@@ -1178,6 +1190,7 @@ async function getCmhoSummaryReport(districtId, usrFacilityId, finYearId) {
         itemId: r.itemId,
         itemCode: r.itemCode,
         itemName: r.itemName,
+        categoryName: r.categoryName || r.CATEGORYNAME || '',
         rate,
         cmhoApprovedQty,
         cmhoApprovedValue: Number((cmhoApprovedQty * rate).toFixed(2)),
