@@ -327,7 +327,7 @@ exports.saveBatchAllocations = async (req, res) => {
         const { issueItemId, allocations } = req.body;
         if (!issueItemId) return res.status(400).json({ error: "issueItemId required" });
 
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
 
         await connection.execute("DELETE FROM tbFacilityOutwards WHERE IssueItemID = :issueItemId", { issueItemId }, { autoCommit: false });
 

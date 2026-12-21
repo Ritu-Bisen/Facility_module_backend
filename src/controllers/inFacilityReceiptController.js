@@ -1,5 +1,6 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const logger = require('../utils/logger');
 
 exports.getHeader = async (req, res) => {
     try {
@@ -303,7 +304,7 @@ exports.saveItem = async (req, res) => {
     try {
         const { facReceiptId, indentItemId, itemId, facReceiptAbsQty, stockLocation, batches } = req.body;
         
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         // Check if duplicate (exists)
         const checkQuery = "SELECT FacReceiptItemID FROM tbFacilityReceiptItems WHERE FacReceiptID = :facReceiptId AND ItemID = :itemId";
@@ -375,14 +376,14 @@ exports.saveItem = async (req, res) => {
         await connection.commit();
         res.json({ success: true, message: 'Item saved successfully' });
     } catch (error) {
-        console.error('Error in saveItem:', error);
+        logger.error(`Error in saveItem route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         if (connection) {
-            try { await connection.rollback(); } catch(e) {}
+            try { await connection.rollback(); } catch (rbErr) { logger.warn(`Rollback warning in saveItem: ${rbErr.message}`); }
         }
         res.status(500).json({ success: false, message: error.message });
     } finally {
         if (connection) {
-            try { await connection.close(); } catch(e) {}
+            try { await connection.close(); } catch (closeErr) { logger.warn(`Close warning in saveItem: ${closeErr.message}`); }
         }
     }
 };
@@ -417,7 +418,7 @@ exports.completeReceipt = async (req, res) => {
         const { facReceiptId } = req.params;
         const remarks = req.body.remarks || '';
 
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         // Validation 1: Check if items exist
         let checkItems = await connection.execute(`SELECT COUNT(1) AS CNT FROM tbFacilityReceiptItems WHERE FacReceiptID = :facReceiptId`, { facReceiptId: Number(facReceiptId) });
@@ -431,14 +432,14 @@ exports.completeReceipt = async (req, res) => {
         await connection.commit();
         res.json({ success: true, message: 'Receipt completed successfully' });
     } catch (error) {
-        console.error('Error in completeReceipt:', error);
+        logger.error(`Error in completeReceipt route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         if (connection) {
-            try { await connection.rollback(); } catch(e) {}
+            try { await connection.rollback(); } catch (rbErr) { logger.warn(`Rollback warning in completeReceipt: ${rbErr.message}`); }
         }
         res.status(500).json({ success: false, message: error.message });
     } finally {
         if (connection) {
-            try { await connection.close(); } catch(e) {}
+            try { await connection.close(); } catch (closeErr) { logger.warn(`Close warning in completeReceipt: ${closeErr.message}`); }
         }
     }
 };
@@ -448,7 +449,7 @@ exports.deleteReceipt = async (req, res) => {
     try {
         const { facReceiptId } = req.params;
 
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         await connection.execute(`DELETE FROM tbFacilityReceiptBatches WHERE FacReceiptItemID IN (SELECT FacReceiptItemID FROM tbFacilityReceiptItems WHERE FacReceiptID = :facReceiptId)`, { facReceiptId: Number(facReceiptId) });
         await connection.execute(`DELETE FROM tbFacilityReceiptItems WHERE FacReceiptID = :facReceiptId`, { facReceiptId: Number(facReceiptId) });
@@ -457,14 +458,14 @@ exports.deleteReceipt = async (req, res) => {
         await connection.commit();
         res.json({ success: true, message: 'Receipt deleted successfully' });
     } catch (error) {
-        console.error('Error in deleteReceipt:', error);
+        logger.error(`Error in deleteReceipt route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         if (connection) {
-            try { await connection.rollback(); } catch(e) {}
+            try { await connection.rollback(); } catch (rbErr) { logger.warn(`Rollback warning in deleteReceipt: ${rbErr.message}`); }
         }
         res.status(500).json({ success: false, message: error.message });
     } finally {
         if (connection) {
-            try { await connection.close(); } catch(e) {}
+            try { await connection.close(); } catch (closeErr) { logger.warn(`Close warning in deleteReceipt: ${closeErr.message}`); }
         }
     }
 };

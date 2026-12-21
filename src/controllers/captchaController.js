@@ -1,7 +1,10 @@
 const svgCaptcha = require('svg-captcha');
 const jwt = require('jsonwebtoken');
+const logger = require('../utils/logger');
 
-const CAPTCHA_SECRET = process.env.JWT_SECRET || 'default_jwt_secret';
+function getCaptchaSecret() {
+  return process.env.JWT_SECRET || 'default_jwt_secret';
+}
 
 /**
  * Generate a new CAPTCHA and a signed token containing its text
@@ -24,9 +27,9 @@ function generateCaptcha(req, res) {
     captchaImg = captchaImg.replace(/stroke="[^"]+"/g, 'stroke="#555555"');
     captchaImg = captchaImg.replace(/<path fill="(?!none)[^"]+"/g, '<path fill="#000000" stroke="#000000" stroke-width="1.5"');
 
-    const captchaToken = jwt.sign({ text: captcha.text.toLowerCase() }, CAPTCHA_SECRET, { expiresIn: '5m' });
+    const captchaToken = jwt.sign({ text: captcha.text.toLowerCase() }, getCaptchaSecret(), { expiresIn: '5m' });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
         image: captchaImg,
@@ -34,7 +37,7 @@ function generateCaptcha(req, res) {
       }
     });
   } catch (err) {
-    console.error('CAPTCHA Generation Error:', err);
+    logger.error(`CAPTCHA Generation Error route=${req?.originalUrl || '/api/auth/captcha'} code=${err?.code || 'CAPTCHA_GEN_ERR'}: ${err.message}`);
     // Fallback: Generate a simple 5-digit numeric CAPTCHA directly if svg-captcha fails
     const fallbackText = Math.floor(10000 + Math.random() * 90000).toString();
     const fallbackSvg = `
@@ -44,9 +47,9 @@ function generateCaptcha(req, res) {
         <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" font-size="50" font-family="monospace" font-weight="bold" fill="#000000">${fallbackText}</text>
       </svg>
     `;
-    const fallbackToken = jwt.sign({ text: fallbackText }, CAPTCHA_SECRET, { expiresIn: '5m' });
+    const fallbackToken = jwt.sign({ text: fallbackText }, getCaptchaSecret(), { expiresIn: '5m' });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: {
         image: fallbackSvg.trim(),
@@ -62,8 +65,8 @@ function generateCaptcha(req, res) {
 function verifyCaptcha(token, value) {
   if (!token || !value) return false;
   try {
-    const decoded = jwt.verify(token, CAPTCHA_SECRET);
-    return decoded.text === value.toLowerCase();
+    const decoded = jwt.verify(token, getCaptchaSecret());
+    return decoded.text === String(value).toLowerCase();
   } catch (err) {
     return false;
   }

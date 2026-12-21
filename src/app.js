@@ -1,5 +1,8 @@
-const express = require('express');
+const path = require('path');
 const dotenv = require('dotenv');
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+
+const express = require('express');
 const cors = require('cors');
 const userRoutes = require('./routes/userRoutes');
 const authRoutes = require('./routes/authRoutes');
@@ -8,9 +11,6 @@ const breakageVoucherRoutes = require('./routes/breakageVoucherRoutes');
 const userLogRoutes = require('./routes/userLogRoutes');
 const { logActivityMiddleware } = require('./middleware/logMiddleware');
 const { errorHandler } = require('./middleware/errorMiddleware');
-
-const path = require('path');
-dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const app = express();
 

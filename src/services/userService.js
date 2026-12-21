@@ -27,19 +27,35 @@ async function getExtendedUserInfo(id) {
 }
 
 async function getUserMenus(id) {
-  const modules = await userModel.getModules(id) || [];
-  
-  const menuTree = await Promise.all(
-    modules.map(async (mod) => {
-      const screens = await userModel.getScreens(id, mod.MODULEID || mod.moduleid);
-      return {
-        ...mod,
-        screens: screens || []
-      };
-    })
-  );
-  
-  return menuTree;
+  const rows = await userModel.getUserModulesAndScreens(id) || [];
+  const moduleMap = new Map();
+
+  for (const row of rows) {
+    const modId = row.MODULEID ?? row.moduleid ?? row.ModuleID;
+    if (!modId) continue;
+
+    if (!moduleMap.has(modId)) {
+      moduleMap.set(modId, {
+        MODULEID: modId,
+        MODULENAME: row.MODULENAME ?? row.modulename ?? row.ModuleName,
+        MODULEURL: row.MODULEURL ?? row.moduleurl ?? row.ModuleURL,
+        MODULENO: row.MODULENO ?? row.moduleno ?? row.ModuleNo,
+        screens: []
+      });
+    }
+
+    const screenId = row.SCREENID ?? row.screenid ?? row.ScreenID;
+    if (screenId) {
+      moduleMap.get(modId).screens.push({
+        SCREENID: screenId,
+        SCREENNAME: row.SCREENNAME ?? row.screenname ?? row.ScreenName,
+        SCREENURL: row.SCREENURL ?? row.screenurl ?? row.ScreenURL,
+        SCREENNO: row.SCREENNO ?? row.screenno ?? row.ScreenNo
+      });
+    }
+  }
+
+  return Array.from(moduleMap.values());
 }
 
 module.exports = {

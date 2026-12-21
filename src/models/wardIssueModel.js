@@ -316,11 +316,11 @@ async function addIssueItem(data) {
         RETURNING IssueItemID INTO :issueItemId
     `;
     const binds = {
-        issueId: data.issueId,
-        itemId: data.itemId,
-        curStock: data.curStock,
-        allotted: data.allotted,
-        issueQty: data.issueQty,
+        issueId: Number(data.issueId),
+        itemId: Number(data.itemId),
+        curStock: Number(data.curStock ?? 0),
+        allotted: Number(data.allotted ?? 0),
+        issueQty: Number(data.issueQty ?? 0),
         issueItemId: { dir: require('oracledb').BIND_OUT, type: require('oracledb').NUMBER }
     };
     const result = await db.execute(query, binds, { autoCommit: true });
@@ -351,12 +351,34 @@ async function getIssueItemById(issueItemId) {
 }
 
 async function updateIssueItem(data) {
+    const setClauses = [];
+    const binds = {
+        issueItemId: Number(data.issueItemId)
+    };
+
+    if (data.issueId !== undefined && data.issueId !== null && data.issueId !== '') {
+        setClauses.push('IssueID = :issueId');
+        binds.issueId = Number(data.issueId);
+    }
+
+    setClauses.push('ItemID = :itemId');
+    binds.itemId = Number(data.itemId);
+
+    setClauses.push('CurrentStock = :curStock');
+    binds.curStock = Number(data.curStock ?? 0);
+
+    setClauses.push('Allotted = :allotted');
+    binds.allotted = Number(data.allotted ?? 0);
+
+    setClauses.push('IssueQty = :issueQty');
+    binds.issueQty = Number(data.issueQty ?? 0);
+
     const query = `
-        Update tbFacilityIssueItems 
-        set IssueID=:issueId, ItemID=:itemId, CurrentStock=:curStock, Allotted=:allotted, IssueQty=:issueQty 
-        where IssueItemID=:issueItemId
+        UPDATE tbFacilityIssueItems 
+        SET ${setClauses.join(', ')} 
+        WHERE IssueItemID = :issueItemId
     `;
-    await db.execute(query, data, { autoCommit: true });
+    await db.execute(query, binds, { autoCommit: true });
 }
 
 async function deleteIssueItem(issueItemId) {

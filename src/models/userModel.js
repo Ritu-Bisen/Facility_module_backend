@@ -116,6 +116,23 @@ async function getScreens(userId, moduleId) {
   return result.rows;
 }
 
+async function getUserModulesAndScreens(userId) {
+  const sql = `
+    Select distinct
+      a.ModuleID, a.ModuleName, a.ModuleURL, a.ModuleNo,
+      b4.ScreenID, b4.ScreenName, b4.ScreenURL, b4.ScreenNo
+    from usrUsers b1
+    Inner Join usrRoles b2 on (b2.RoleID = b1.RoleID)
+    Inner Join usrScreenOpsByRole b3 on (b3.RoleID = b2.RoleID)
+    Inner Join usrScreens b4 on (b4.ScreenID = b3.ScreenID)
+    Inner Join usrModules a on (a.ModuleID = b4.ModuleID)
+    Where b1.UserID = :userId
+    Order by a.ModuleNo, b4.ScreenNo
+  `;
+  const result = await db.execute(sql, { userId }, { outFormat: db.oracledb?.OUT_FORMAT_OBJECT || 4002 });
+  return result.rows || [];
+}
+
 module.exports = {
   findAll,
   findById,
@@ -124,5 +141,6 @@ module.exports = {
   getLastLogin,
   getModules,
   getScreens,
+  getUserModulesAndScreens,
   findTenRows
 };

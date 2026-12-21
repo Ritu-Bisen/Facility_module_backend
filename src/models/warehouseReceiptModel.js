@@ -46,12 +46,8 @@ async function getWarehouseIndents(facilityId, accYear) {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows || [];
     } catch (err) {
-        console.error("Error executing getWarehouseIndents query, returning mock data.", err);
-        return [
-            { warehouse: 'Raipur', indentNo: '23246/NC00014/26-27', indentId: 1, indentDate: '17-06-2026', whIssueNo: '01/NO/A/26-27/01636', whIssueDate: '17-06-2026', receiptStatus: 'Yet to be Received' },
-            { warehouse: 'Raipur', indentNo: '23246/NC00013/26-27', indentId: 2, indentDate: '11-06-2026', whIssueNo: '01/NO/A/26-27/01535', whIssueDate: '11-06-2026', receiptStatus: 'Partial Receipt' },
-            { warehouse: 'Raipur', indentNo: '23246/NC00011/26-27', indentId: 3, indentDate: '02-06-2026', whIssueNo: '01/NO/A/26-27/01315', whIssueDate: '02-06-2026', receiptStatus: 'Partial Receipt' }
-        ];
+        console.error("Error executing getWarehouseIndents query:", err);
+        throw err;
     }
 }
 
@@ -75,11 +71,8 @@ async function getReceiptsByIndent(facilityId, indentId) {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows || [];
     } catch (err) {
-        console.error("Error executing getReceiptsByIndent query, returning mock data.", err);
-        return [
-            { receiptNo: '01109/NO/00016/26-27', receiptId: 101, receiptDate: '23-06-2026', status: 'Incomplete' },
-            { receiptNo: '01109/NO/00015/26-27', receiptId: 102, receiptDate: '18-06-2026', status: 'Completed' }
-        ];
+        console.error("Error executing getReceiptsByIndent query:", err);
+        throw err;
     }
 }
 
@@ -95,11 +88,8 @@ async function getFinancialYears() {
         const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows || [];
     } catch (e) {
-        console.error("Error executing getFinancialYears query, returning mock data.", e);
-        return [
-            { id: 2, year: '2026-2027' },
-            { id: 1, year: '2025-2026' }
-        ];
+        console.error("Error executing getFinancialYears query:", e);
+        throw e;
     }
 }
 
@@ -122,11 +112,8 @@ async function getReceiptHeader(facilityId, receiptId) {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows ? result.rows[0] : null;
     } catch (err) {
-        console.error("Error executing getReceiptHeader query, returning mock data.", err);
-        return {
-            accYear: '2026-2027', warehouseName: 'Raipur', indentNo: '23246/NC00014/26-27', indentDate: '17-06-2026',
-            facReceiptNo: '01109/NO/00016/26-27', facReceiptDate: '23-06-2026', remarks: 'Received completely'
-        };
+        console.error("Error executing getReceiptHeader query:", err);
+        throw err;
     }
 }
 
@@ -180,11 +167,8 @@ async function getReceiptItems(facilityId, receiptId) {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows || [];
     } catch (err) {
-        console.error("Error executing getReceiptItems query, returning mock data.", err);
-        return [
-            { facReceiptId: receiptId, facReceiptItemId: 1001, itemCode: 'DRG001', itemName: 'Paracetamol', strength: '500mg', sku: 'Tablet', itemType: 'QTR', receiptQty: 3600, stockLocation: null, packQty: 1, edlType: 'EDL', indentItemId: 5001, indentQty: 5000, whIssueQty: 3600 },
-            { facReceiptId: receiptId, facReceiptItemId: 1002, itemCode: 'DRG002', itemName: 'Ibuprofen', strength: '400mg', sku: 'Tablet', itemType: 'QTR', receiptQty: 10000, stockLocation: null, packQty: 1, edlType: 'EDL', indentItemId: 5002, indentQty: 10000, whIssueQty: 10000 }
-        ];
+        console.error("Error executing getReceiptItems query:", err);
+        throw err;
     }
 }
 
@@ -215,11 +199,8 @@ async function getReceiptBatches(indentItemId) {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows || [];
     } catch (err) {
-        console.error("Error executing getReceiptBatches query, returning mock data.", err);
-        return [
-            { batchNo: 'BTH-9901', issueQty: 3600, mfgDate: '01/01/2025', expDate: '01/01/2027', locationno: '-' },
-            { batchNo: 'BTH-9902', issueQty: 5404, mfgDate: '01/02/2025', expDate: '01/02/2027', locationno: '-' }
-        ];
+        console.error("Error executing getReceiptBatches query:", err);
+        throw err;
     }
 }
 
@@ -236,13 +217,8 @@ async function getStockLocations(facilityId) {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         return result.rows || [];
     } catch (err) {
-        console.error("Error executing getStockLocations query, returning mock data.", err);
-        return [
-            { id: 1, name: 'INJECTION RACK 1' },
-            { id: 2, name: 'TAB RACK 1' },
-            { id: 3, name: 'TAB RACK 3' },
-            { id: 4, name: 'OINTMENT RACK' }
-        ];
+        console.error("Error executing getStockLocations query:", err);
+        throw err;
     }
 }
 
@@ -309,6 +285,13 @@ async function saveReceiptItem(facilityId, receiptId, payload) {
                 });
             }
         }
+
+        await connection.execute(
+            `UPDATE tbFacilityReceiptItems
+             SET ShortQty = NVL((SELECT SUM(NVL(ShortQty, 0)) FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId), 0)
+             WHERE FacReceiptItemID = :facReceiptItemId`,
+            { facReceiptItemId }
+        );
 
         await connection.commit();
         return { success: true, message: 'Item and batches saved successfully' };
@@ -438,6 +421,13 @@ async function addBatch(facilityId, receiptId, payload) {
             }
         );
 
+        await connection.execute(
+            `UPDATE tbFacilityReceiptItems
+             SET ShortQty = NVL((SELECT SUM(NVL(ShortQty, 0)) FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId), 0)
+             WHERE FacReceiptItemID = :facReceiptItemId`,
+            { facReceiptItemId }
+        );
+
         await connection.commit();
         return {
             success: true,
@@ -473,23 +463,31 @@ async function completeFacilityReceipt(receiptId, facilityId) {
 
         // Validation 2: Batch Quantities Match Receipt Quantities
         result = await connection.execute(
-            `SELECT ri.AbsRQty, ri.ShortQty, 
-             (SELECT SUM(AbsRQty + NVL(ShortQty, 0)) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = ri.FacReceiptItemID) as BatchTotal 
+            `SELECT NVL(ri.AbsRQty, 0),
+             GREATEST(
+               NVL(ri.ShortQty, 0),
+               NVL((SELECT SUM(NVL(rfb.ShortQty, 0)) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = ri.FacReceiptItemID), 0)
+             ) AS effectiveShortQty,
+             (SELECT SUM(NVL(AbsRQty, 0) + NVL(ShortQty, 0)) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = ri.FacReceiptItemID) as BatchTotal 
              FROM tbFacilityReceiptItems ri WHERE FacReceiptID = :receiptId`,
             { receiptId }
         );
         for (let row of result.rows) {
-            const absRQty = row[0] || 0;
-            const shortQty = row[1] || 0;
-            const batchTotal = row[2] || 0;
-            if (absRQty + shortQty !== batchTotal) {
+            const absRQty = Number(row[0] || 0);
+            const shortQty = Number(row[1] || 0);
+            const batchTotal = Number(row[2] || 0);
+            if (Math.abs((absRQty + shortQty) - batchTotal) > 0.001) {
                 throw new Error("Batch details are missing or quantities do not match for one or more items.");
             }
         }
 
         // Validation 3: Issue Quantity Matches Receipt + Short Quantity (both in Nos)
         result = await connection.execute(
-            `SELECT ri.AbsRQty, ri.ShortQty, 
+            `SELECT NVL(ri.AbsRQty, 0),
+             GREATEST(
+               NVL(ri.ShortQty, 0),
+               NVL((SELECT SUM(NVL(rfb.ShortQty, 0)) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = ri.FacReceiptItemID), 0)
+             ) AS effectiveShortQty,
              (SELECT NVL(SUM(ot.ISSUEQTY), 0) * NVL(m.UNITCOUNT, 1) FROM tbOutwards ot 
               WHERE ot.indentitemid = ri.indentitemid) as whIssueQty
              FROM tbFacilityReceiptItems ri
@@ -498,10 +496,10 @@ async function completeFacilityReceipt(receiptId, facilityId) {
             { receiptId }
         );
         for (let row of result.rows) {
-            const absRQty = row[0] || 0;
-            const shortQty = row[1] || 0;
-            const whIssueQty = row[2] || 0;
-            if (absRQty + shortQty !== whIssueQty) {
+            const absRQty = Number(row[0] || 0);
+            const shortQty = Number(row[1] || 0);
+            const whIssueQty = Number(row[2] || 0);
+            if (Math.abs((absRQty + shortQty) - whIssueQty) > 0.001) {
                 throw new Error("Receipt Quantity + Short Quantity does not match Warehouse Issue Quantity.");
             }
         }
@@ -646,14 +644,11 @@ async function createWarehouseReceipt(facilityId, indentId, receiptDate) {
             data: { receiptId: newReceiptId, receiptNo: facReceiptNo }
         };
     } catch (err) {
-        console.error("Error executing createWarehouseReceipt query, returning mock data.", err);
+        console.error("Error executing createWarehouseReceipt query:", err);
         if (connection) {
             try { await connection.rollback(); } catch (e) {}
         }
-        return {
-            success: true,
-            data: { receiptId: 101, receiptNo: '01109/NO/00016/26-27' }
-        };
+        throw err;
     } finally {
         if (connection) {
             try { await connection.close(); } catch (e) {}

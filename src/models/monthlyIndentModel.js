@@ -1461,6 +1461,8 @@ async function getOtherItemForFacility(facilityId, itemCode) {
 }
 
 async function getAgainstApprovalIndentItemsForFacility(facilityId, categoryId = 1) {
+  const { resolveNocPermissionColumn } = require('../utils/schemaHelper');
+  const nocCol = await resolveNocPermissionColumn();
   const query = `
 select NOCPermission,a.itemid,facilityname,facAI_Nos,AIDist_Nos
 ,nvl(itemstock,0) as FACStock
@@ -1477,7 +1479,7 @@ from
 select a.itemid,sum(FACILITYINDENTQTY) facAI_Nos,sum(nvl(CMHODISTQTY,0)) AIDist_Nos,a.FACILITYID
     ,a.accyrsetid,hodid,t.facilitytypeid,f.facilityname
     ,case when sysdate between yr.startdate and yr.enddate then 'Y' else 'N' end as Statusyear
-    ,nvl(t.NOCApplyPermission,'N') as NOCPermission,wf.WAREHOUSEID
+    ,${nocCol.selectExpr},wf.WAREHOUSEID
             from anualindent a 
             inner join masfacilities f  on f.facilityid=a.facilityid     
             inner join masfacilitywh wf on wf.facilityid=f.facilityid
@@ -1485,7 +1487,7 @@ select a.itemid,sum(FACILITYINDENTQTY) facAI_Nos,sum(nvl(CMHODISTQTY,0)) AIDist_
              inner join masaccyearsettings yr on yr.accyrsetid=a.accyrsetid
             where a.status = 'C' and f.isactive=1  and f.facilityid=:facilityId
             and (case when sysdate between yr.startdate and yr.enddate then 'Y' else 'N' end)='Y'     
-            group by t.NOCApplyPermission,a.itemid,a.accyrsetid,hodid,t.facilitytypeid,f.facilityname,a.FACILITYID
+            group by ${nocCol.groupByExpr}a.itemid,a.accyrsetid,hodid,t.facilitytypeid,f.facilityname,a.FACILITYID
            , yr.startdate,yr.enddate,wf.WAREHOUSEID
          having sum(nvl(CMHODISTQTY,0))>0  
          )a

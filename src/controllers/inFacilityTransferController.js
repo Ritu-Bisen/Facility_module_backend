@@ -1,4 +1,5 @@
 const db = require('../config/db');
+const logger = require('../utils/logger');
 
 exports.getInFacilityTransferList = async (req, res) => {
     try {
@@ -8,8 +9,14 @@ exports.getInFacilityTransferList = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Facility ID and Account Year ID are required' });
         }
 
+        const parsedFacilityId = Number(facilityId);
+        const parsedAccYearId = Number(accYearId);
+        if (!Number.isInteger(parsedFacilityId) || parsedFacilityId <= 0 || !Number.isInteger(parsedAccYearId) || parsedAccYearId <= 0) {
+            return res.status(400).json({ success: false, message: 'Invalid Facility ID or Account Year ID' });
+        }
+
         let query = `
-            SELECT
+            SELECT /*+ NO_PARALLEL */
                 a.IssueID,
                 a.IssueNo,
                 TO_CHAR(a.IssueDate,'DD-MM-YYYY') AS IssueDate,
@@ -30,15 +37,15 @@ exports.getInFacilityTransferList = async (req, res) => {
             LEFT JOIN masStates s
                 ON s.StateID = d.StateID
             INNER JOIN masAccYearSettings m1
-                ON a.IssueDate BETWEEN m1.StartDate AND m1.EndDate
+                ON TRUNC(a.IssueDate) BETWEEN TRUNC(m1.StartDate) AND TRUNC(NVL(m1.EndDate, SYSDATE + 1000))
             WHERE a.FacilityID = :facilityId
             AND a.IssueType = 'SP'
             AND m1.AccYrSetID = :accYearId
         `;
 
         const binds = {
-            facilityId,
-            accYearId
+            facilityId: parsedFacilityId,
+            accYearId: parsedAccYearId
         };
 
         if (status === 'IR') {
@@ -58,7 +65,7 @@ exports.getInFacilityTransferList = async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Error fetching in-facility transfer list:', error);
+        logger.error(`Error fetching in-facility transfer list route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         res.status(500).json({ success: false, message: 'Failed to fetch in-facility transfer list' });
     }
 };
@@ -71,8 +78,14 @@ exports.getIncomingReceiptsList = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Facility ID and Account Year ID are required' });
         }
 
+        const parsedFacilityId = Number(facilityId);
+        const parsedAccYearId = Number(accYearId);
+        if (!Number.isInteger(parsedFacilityId) || parsedFacilityId <= 0 || !Number.isInteger(parsedAccYearId) || parsedAccYearId <= 0) {
+            return res.status(400).json({ success: false, message: 'Invalid Facility ID or Account Year ID' });
+        }
+
         let query = `
-            SELECT
+            SELECT /*+ NO_PARALLEL */
                 a.IssueID,
                 a.IssueNo,
                 TO_CHAR(a.IssueDate,'DD-MM-YYYY') AS IssueDate,
@@ -86,7 +99,7 @@ exports.getIncomingReceiptsList = async (req, res) => {
             INNER JOIN masFacilities fac
                 ON fac.FacilityID = a.FacilityID
             INNER JOIN masAccYearSettings m1
-                ON a.IssueDate BETWEEN m1.StartDate AND m1.EndDate
+                ON TRUNC(a.IssueDate) BETWEEN TRUNC(m1.StartDate) AND TRUNC(NVL(m1.EndDate, SYSDATE + 1000))
             LEFT JOIN tbFacilityReceipts r
                 ON r.IssueID = a.IssueID
             WHERE a.ToFacilityID = :facilityId
@@ -96,8 +109,8 @@ exports.getIncomingReceiptsList = async (req, res) => {
         `;
 
         const binds = {
-            facilityId,
-            accYearId
+            facilityId: parsedFacilityId,
+            accYearId: parsedAccYearId
         };
 
         query += ` ORDER BY a.IssueDate DESC, r.FacReceiptDate DESC`;
@@ -674,7 +687,7 @@ exports.freezeIssue = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Issue ID is required' });
         }
 
-        connection = await require('oracledb').getConnection();
+        connection = await db.getConnection();
 
         // 1. Get the issue details
         const issueQuery = `SELECT ToFacilityID, FacilityID, IssueID, IssueNo, Remarks FROM tbFacilityIssues WHERE IssueID = :id`;
@@ -750,13 +763,13 @@ exports.freezeIssue = async (req, res) => {
         return res.status(200).json({ success: true, message: 'Issue frozen successfully' });
     } catch (error) {
         if (connection) {
-            try { await connection.rollback(); } catch (e) {}
+            try { await connection.rollback(); } catch (rbErr) { logger.warn(`Rollback warning in freezeIssue: ${rbErr.message}`); }
         }
-        console.error('Error freezing issue:', error);
+        logger.error(`Error freezing issue route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         res.status(500).json({ success: false, message: error.message || 'Failed to freeze issue' });
     } finally {
         if (connection) {
-            try { await connection.close(); } catch (e) {}
+            try { await connection.close(); } catch (closeErr) { logger.warn(`Close warning in freezeIssue: ${closeErr.message}`); }
         }
     }
 };

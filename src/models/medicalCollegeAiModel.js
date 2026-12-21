@@ -1,10 +1,12 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const { resolveNocPermissionColumn } = require('../utils/schemaHelper');
 
 // Fetch MC Hospital AI vs Issuance (NOC and Balance status)
 async function getMcHospitalAiVsIssuance(facilityId) {
   try {
     const facId = Number(facilityId) || 23393;
+    const nocCol = await resolveNocPermissionColumn();
     const query = `
       select NOCPermission, a.itemid, facilityname, facAI_Nos, AIDist_Nos
       , nvl(itemstock,0) as FACStock
@@ -20,7 +22,7 @@ async function getMcHospitalAiVsIssuance(facilityId) {
         select a.itemid, sum(FACILITYINDENTQTY) facAI_Nos, sum(nvl(CMHODISTQTY,0)) AIDist_Nos, a.FACILITYID
             , a.accyrsetid, hodid, t.facilitytypeid, f.facilityname
             , case when sysdate between yr.startdate and yr.enddate then 'Y' else 'N' end as Statusyear
-            , nvl(t.NOCApplyPermission,'N') as NOCPermission, wf.WAREHOUSEID
+            , ${nocCol.selectExpr}, wf.WAREHOUSEID
         from anualindent a 
         inner join masfacilities f on f.facilityid=a.facilityid     
         inner join masfacilitywh wf on wf.facilityid=f.facilityid
@@ -28,7 +30,7 @@ async function getMcHospitalAiVsIssuance(facilityId) {
         inner join masaccyearsettings yr on yr.accyrsetid=a.accyrsetid
         where a.status = 'C' and f.isactive=1 and f.facilityid = :facId
         and (case when sysdate between yr.startdate and yr.enddate then 'Y' else 'N' end)='Y'     
-        group by t.NOCApplyPermission, a.itemid, a.accyrsetid, hodid, t.facilitytypeid, f.facilityname, a.FACILITYID
+        group by ${nocCol.groupByExpr}a.itemid, a.accyrsetid, hodid, t.facilitytypeid, f.facilityname, a.FACILITYID
                , yr.startdate, yr.enddate, wf.WAREHOUSEID
         having sum(nvl(CMHODISTQTY,0))>0  
       ) a

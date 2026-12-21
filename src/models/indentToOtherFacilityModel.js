@@ -44,7 +44,7 @@ async function getIndents(facilityId, yearId, status) {
 async function createIndent(facilityId, fromFacilityId, yearId, indentDate) {
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
 
         // 1. Get financial year short code (e.g., '25-26') from SHAccYear column
         const yrQuery = `SELECT SHAccYear FROM masAccYearSettings WHERE AccYrSetID = :yearId`;

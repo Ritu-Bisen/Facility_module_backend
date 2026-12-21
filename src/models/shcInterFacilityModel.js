@@ -120,7 +120,7 @@ async function getIssueHeaderByNocId(nocId) {
 async function generateIssueNo(facilityId) {
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         const facQuery = `SELECT FacilityCode FROM masFacilities WHERE FacilityID = :facilityId`;
         const facResult = await connection.execute(facQuery, { facilityId });
@@ -184,7 +184,7 @@ async function generateIssueNo(facilityId) {
 async function saveIssueHeader(data) {
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         const query = `
             INSERT INTO tbFacilityIssues 
@@ -222,7 +222,7 @@ async function saveIssueHeader(data) {
 async function generateDirectIssueNo(data) {
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         const facilityCode = data.facilityId;
 
@@ -371,7 +371,7 @@ async function getItemsForIndent(nocId, issueId, facilityId) {
 async function saveIssueItem(data) {
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         let issueItemId = data.issueItemId;
         
@@ -489,7 +489,7 @@ async function deleteIssueItem(issueItemId) {
     
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         await connection.execute(query1, { issueItemId });
         await connection.execute(query2, { issueItemId }, { autoCommit: true });
         return true;
@@ -510,7 +510,7 @@ async function deleteIssueItem(issueItemId) {
 async function completeIssue(issueId) {
     let connection;
     try {
-        connection = await oracledb.getConnection();
+        connection = await db.getConnection();
         
         const q1 = `UPDATE tbFacilityIssues SET Status = 'C', IssuedDate = SYSDATE WHERE IssueID = :issueId`;
         const q2 = `

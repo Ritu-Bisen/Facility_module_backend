@@ -5,6 +5,20 @@ require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 require('dotenv').config(); // Fallback to current working directory .env if any
 
 let pool = null;
+let poolPromise = null;
+let poolMonitorInterval = null;
+
+const DB_POOL_MIN = parseInt(process.env.DB_POOL_MIN, 10) || 1;
+const DB_POOL_MAX = parseInt(process.env.DB_POOL_MAX, 10) || 15;
+const DB_POOL_INCREMENT = parseInt(process.env.DB_POOL_INCREMENT, 10) || 1;
+const DB_POOL_TIMEOUT = parseInt(process.env.DB_POOL_TIMEOUT_SECONDS, 10) || 300;
+const DB_QUEUE_TIMEOUT_MS = parseInt(process.env.DB_QUEUE_TIMEOUT_MS, 10) || 30000;
+const DB_POOL_PING_INTERVAL = parseInt(process.env.DB_POOL_PING_INTERVAL, 10) || 60;
+const DB_CONNECT_TIMEOUT = parseInt(process.env.DB_CONNECT_TIMEOUT_SECONDS, 10) || 15;
+const DB_TRANSPORT_CONNECT_TIMEOUT = parseInt(process.env.DB_TRANSPORT_CONNECT_TIMEOUT_SECONDS, 10) || 10;
+const DB_EXPIRE_TIME = parseInt(process.env.DB_EXPIRE_TIME_MINUTES, 10) || 2;
+const DB_CALL_TIMEOUT_MS = parseInt(process.env.DB_CALL_TIMEOUT_MS, 10) || 60000;
+const DB_POOL_MONITOR_INTERVAL_MS = parseInt(process.env.DB_POOL_MONITOR_INTERVAL_MS, 10) || 60000;
 
 function getWalletPath() {
   return process.env.WALLET_DIR
@@ -12,28 +26,120 @@ function getWalletPath() {
     : path.resolve(__dirname, '../../Wallet_cgmsclm');
 }
 
+function getPoolStats() {
+  if (!pool) {
+    return {
+      status: 'closed',
+      connectionsOpen: 0,
+      connectionsInUse: 0,
+      poolMin: 0,
+      poolMax: 0
+    };
+  }
+
+  return {
+    status: 'open',
+    connectionsOpen: pool.connectionsOpen,
+    connectionsInUse: pool.connectionsInUse,
+    poolMin: pool.poolMin,
+    poolMax: pool.poolMax
+  };
+}
+
+function logPoolStats(context = 'monitor', level = 'info') {
+  const stats = getPoolStats();
+  const msg = `Oracle Pool [${context}] status=${stats.status} connectionsOpen=${stats.connectionsOpen} connectionsInUse=${stats.connectionsInUse} poolMin=${stats.poolMin} poolMax=${stats.poolMax}`;
+  if (level === 'error') {
+    logger.error(msg);
+  } else if (level === 'warn') {
+    logger.warn(msg);
+  } else {
+    logger.info(msg);
+  }
+  return stats;
+}
+
+function startPoolMonitor() {
+  if (poolMonitorInterval || DB_POOL_MONITOR_INTERVAL_MS <= 0) return;
+
+  poolMonitorInterval = setInterval(() => {
+    if (!pool) return;
+    const stats = getPoolStats();
+    const highThreshold = Math.max(1, Math.floor(stats.poolMax * 0.8));
+    if (stats.connectionsInUse >= highThreshold) {
+      logPoolStats('high-utilization', 'warn');
+    } else {
+      logPoolStats('periodic', 'info');
+    }
+  }, DB_POOL_MONITOR_INTERVAL_MS);
+
+  // Do not prevent process exit in CLI/tests
+  if (typeof poolMonitorInterval.unref === 'function') {
+    poolMonitorInterval.unref();
+  }
+}
+
+function stopPoolMonitor() {
+  if (poolMonitorInterval) {
+    clearInterval(poolMonitorInterval);
+    poolMonitorInterval = null;
+  }
+}
+
 async function getPool() {
-  if (pool) return pool;
+  if (pool && pool.status === oracledb.POOL_STATUS_OPEN) {
+    return pool;
+  }
 
-  const walletPath = getWalletPath();
-  process.env.TNS_ADMIN = walletPath;
+  if (poolPromise) {
+    return poolPromise;
+  }
 
-  pool = await oracledb.createPool({
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
-    connectString: process.env.DB_CONNECT_STRING,
-    walletLocation: walletPath,
-    walletPassword: process.env.WALLET_PASSWORD,
-    poolMin: 1,
-    poolMax: 15,
-    poolIncrement: 1,
-    poolTimeout: 300,
-    queueTimeout: 30000,
-    enableStatistics: false
-  });
+  poolPromise = (async () => {
+    // Reuse existing default pool from node-oracledb cache if already created
+    try {
+      const existing = oracledb.getPool();
+      if (existing && existing.status === oracledb.POOL_STATUS_OPEN) {
+        pool = existing;
+        startPoolMonitor();
+        return pool;
+      }
+    } catch (_) {
+      // No default pool exists yet; create one below
+    }
 
-  logger.info('Oracle Database connection pool initialized successfully');
-  return pool;
+    const walletPath = getWalletPath();
+    process.env.TNS_ADMIN = walletPath;
+
+    pool = await oracledb.createPool({
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+      connectString: process.env.DB_CONNECT_STRING,
+      walletLocation: walletPath,
+      walletPassword: process.env.WALLET_PASSWORD,
+      poolMin: DB_POOL_MIN,
+      poolMax: DB_POOL_MAX,
+      poolIncrement: DB_POOL_INCREMENT,
+      poolTimeout: DB_POOL_TIMEOUT,
+      queueTimeout: DB_QUEUE_TIMEOUT_MS,
+      poolPingInterval: DB_POOL_PING_INTERVAL,
+      connectTimeout: DB_CONNECT_TIMEOUT,
+      transportConnectTimeout: DB_TRANSPORT_CONNECT_TIMEOUT,
+      expireTime: DB_EXPIRE_TIME,
+      enableStatistics: false
+    });
+
+    logger.info('Oracle Database connection pool initialized successfully');
+    logPoolStats('init', 'info');
+    startPoolMonitor();
+    return pool;
+  })();
+
+  try {
+    return await poolPromise;
+  } finally {
+    poolPromise = null;
+  }
 }
 
 async function initialize() {
@@ -43,19 +149,28 @@ async function initialize() {
     logger.info(`Oracle Client configured with wallet directory: ${walletPath}`);
     await getPool();
   } catch (err) {
-    logger.error('Error initializing Oracle DB Pool: ' + err.message);
+    logger.error(`Error initializing Oracle DB Pool [code=${err.code || err.errorNum || 'N/A'}]: ${err.message}`);
   }
 }
 
 async function close() {
+  stopPoolMonitor();
   try {
+    if (poolPromise) {
+      try {
+        await poolPromise;
+      } catch (_) {
+        // Ignore initialization error during shutdown
+      }
+    }
     if (pool) {
+      logPoolStats('shutdown', 'info');
       await pool.close(10);
       pool = null;
       logger.info('Oracle Database connection pool closed gracefully');
     }
   } catch (err) {
-    logger.error('Error closing Oracle DB Pool: ' + err.message);
+    logger.error(`Error closing Oracle DB Pool [code=${err.code || err.errorNum || 'N/A'}]: ${err.message}`);
   }
 }
 
@@ -102,15 +217,32 @@ function sanitizeBinds(sql, binds) {
   return binds;
 }
 
+function isBrokenConnectionError(err) {
+  const msg = err?.message || '';
+  return /NJS-(003|018|500|503|511|516)|ORA-12170|ORA-12541|ORA-03113|ORA-03114|ORA-12514|ORA-01012|ORA-02396|DPI-1080/i.test(msg);
+}
+
+function isPoolExhaustedError(err) {
+  const msg = err?.message || '';
+  return /NJS-040|NJS-047/i.test(msg);
+}
+
 async function execute(sql, binds = [], opts = {}) {
-  let connection;
   const maxRetries = 2;
   let attempt = 0;
 
   while (attempt <= maxRetries) {
+    let connection = null;
+    let shouldDrop = false;
     try {
       const p = await getPool();
+      if (p.connectionsInUse >= Math.ceil(p.poolMax * 0.8)) {
+        logPoolStats('before-execute-high-load', 'warn');
+      }
       connection = await p.getConnection();
+      connection.callTimeout = Number.isInteger(opts.callTimeout) && opts.callTimeout >= 0
+        ? opts.callTimeout
+        : DB_CALL_TIMEOUT_MS;
 
       const options = { autoCommit: true, ...opts };
       const safeBinds = sanitizeBinds(sql, binds);
@@ -118,27 +250,37 @@ async function execute(sql, binds = [], opts = {}) {
       return result;
     } catch (err) {
       attempt++;
-      const isConnectionError = /NJS-(003|018|040|500|511|516)|ORA-12170|ORA-12541|ORA-03113|ORA-03114|ORA-12514|DPI-1080/i.test(err.message);
-      if (isConnectionError && attempt <= maxRetries) {
-        logger.warn(`Database connection error, retrying (${attempt}/${maxRetries}): ${err.message}`);
-        try {
-          if (pool) {
-            await pool.close(10);
-          }
-        } catch (_) {}
-        pool = null;
-        await new Promise((r) => setTimeout(r, 500 * attempt));
-        continue;
+      const errCode = err?.code || err?.errorNum || 'N/A';
+
+      if (isPoolExhaustedError(err)) {
+        logPoolStats('pool-queue-error', 'error');
+        logger.error(`Database pool acquisition error [code=${errCode}]: ${err.message}`);
+        throw err;
       }
-      logger.error('Database execution error: ' + err.message);
+
+      if (isBrokenConnectionError(err)) {
+        shouldDrop = true;
+        if (attempt <= maxRetries) {
+          logger.warn(`Database connection error [code=${errCode}], dropping broken connection and retrying (${attempt}/${maxRetries}): ${err.message}`);
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+          continue;
+        }
+      }
+
+      logger.error(`Database execution error [code=${errCode}]: ${err.message}`);
       throw err;
     } finally {
       if (connection) {
         try {
-          await connection.close();
-        } catch (err) {
-          // Ignore closing error
+          if (shouldDrop) {
+            await connection.close({ drop: true });
+          } else {
+            await connection.close();
+          }
+        } catch (closeErr) {
+          logger.warn(`Error closing pooled DB connection [drop=${shouldDrop}]: ${closeErr.message}`);
         }
+        connection = null;
       }
     }
   }
@@ -146,19 +288,44 @@ async function execute(sql, binds = [], opts = {}) {
 
 async function getConnection() {
   const p = await getPool();
+  if (p.connectionsInUse >= Math.ceil(p.poolMax * 0.8)) {
+    logPoolStats('getConnection-high-load', 'warn');
+  }
   const conn = await p.getConnection();
+  conn.callTimeout = DB_CALL_TIMEOUT_MS;
+
   const originalExecute = conn.execute.bind(conn);
-  conn.execute = function (sql, ...args) {
-    if (args.length === 0) {
-      return originalExecute(sql);
+  const originalClose = conn.close.bind(conn);
+
+  conn.execute = async function (sql, ...args) {
+    try {
+      if (args.length === 0) {
+        return await originalExecute(sql);
+      }
+      const [binds, options, ...rest] = args;
+      const safeBinds = sanitizeBinds(sql, binds);
+      if (args.length === 1) {
+        return await originalExecute(sql, safeBinds);
+      }
+      return await originalExecute(sql, safeBinds, options, ...rest);
+    } catch (err) {
+      logger.error(`Database connection.execute error [code=${err?.code || err?.errorNum || 'N/A'}]: ${err.message}`);
+      throw err;
     }
-    const [binds, options, ...rest] = args;
-    const safeBinds = sanitizeBinds(sql, binds);
-    if (args.length === 1) {
-      return originalExecute(sql, safeBinds);
-    }
-    return originalExecute(sql, safeBinds, options, ...rest);
   };
+
+  conn.close = async function (options) {
+    try {
+      if (options !== undefined) {
+        return await originalClose(options);
+      }
+      return await originalClose();
+    } catch (err) {
+      logger.warn(`Error closing DB connection [code=${err?.code || err?.errorNum || 'N/A'}]: ${err.message}`);
+      throw err;
+    }
+  };
+
   return conn;
 }
 
@@ -167,5 +334,7 @@ module.exports = {
   close,
   execute,
   getConnection,
+  getPoolStats,
+  logPoolStats,
   oracledb
 };

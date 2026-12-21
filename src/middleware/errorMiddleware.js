@@ -1,14 +1,17 @@
 const logger = require('../utils/logger');
 
 function errorHandler(err, req, res, next) {
-  // Log the full stack trace securely on the server
-  logger.error(`[Error] ${err.message}\nStack: ${err.stack}`);
+  // Determine HTTP status code
+  const status = err.status || err.statusCode || (err.type === 'entity.parse.failed' ? 400 : 500);
+  const errorCode = err.code || err.errorNum || 'N/A';
+  const route = req?.originalUrl || req?.url || 'UNKNOWN_ROUTE';
+  const method = req?.method || 'UNKNOWN_METHOD';
+
+  // Log the error with route name, method, status, error code, and stack (without sensitive request payloads/headers)
+  logger.error(`[Error] method=${method} route=${route} status=${status} code=${errorCode} message=${err.message}\nStack: ${err.stack}`);
   
   // Save error message on res.locals so logging middleware records it in USERS_LOGS
   res.locals.errorMessage = err.message || 'Internal Server Error';
-
-  // Determine HTTP status code
-  const status = err.status || err.statusCode || (err.type === 'entity.parse.failed' ? 400 : 500);
 
   // Return a generic, sanitized error message to prevent info leakage (CWE-209)
   let message = 'An unexpected error occurred. Please try again later.';

@@ -232,7 +232,7 @@ exports.saveHeader = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid Date format. Expected DD-MM-YYYY' });
     }
 
-    connection = await oracledb.getConnection();
+    connection = await db.getConnection();
 
     let finalIssueNo = '';
 
@@ -548,7 +548,7 @@ exports.completeVoucher = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Valid Issue ID is required' });
     }
 
-    connection = await oracledb.getConnection();
+    connection = await db.getConnection();
 
     // 1. Update remarks on tbFacilityIssueItems
     if (remarksMap && typeof remarksMap === 'object') {
@@ -610,7 +610,7 @@ exports.deleteVoucher = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Valid Issue ID is required' });
     }
 
-    connection = await oracledb.getConnection();
+    connection = await db.getConnection();
 
     // Check if status is complete
     const checkRes = await connection.execute(
