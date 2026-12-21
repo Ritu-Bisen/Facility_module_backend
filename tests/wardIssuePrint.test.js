@@ -68,3 +68,22 @@ test('wardIssueModel.getPrintDetails', async (t) => {
     assert.strictEqual(result, null);
   });
 });
+
+test('wardIssueModel.getIncompleteIssue', async (t) => {
+  await t.test('filters incomplete ward issues strictly to the current financial year', async (st) => {
+    let capturedSql = '';
+    let capturedBinds = null;
+    st.mock.method(db, 'execute', async (sql, binds) => {
+      capturedSql = sql;
+      capturedBinds = binds;
+      return { rows: [] };
+    });
+
+    const result = await wardIssueModel.getIncompleteIssue(23456);
+    assert.strictEqual(result, null);
+    assert.deepStrictEqual(capturedBinds, { facilityId: 23456 });
+    assert.match(capturedSql, /INNER JOIN masAccYearSettings m1/i);
+    assert.match(capturedSql, /TRUNC\(t\.IssueDate\) BETWEEN TRUNC\(m1\.StartDate\) AND TRUNC\(m1\.EndDate\)/i);
+    assert.match(capturedSql, /TRUNC\(SYSDATE\) BETWEEN TRUNC\(m1\.StartDate\) AND TRUNC\(m1\.EndDate\)/i);
+  });
+});

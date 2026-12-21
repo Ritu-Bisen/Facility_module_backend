@@ -146,8 +146,13 @@ describe('Warehouse Receipt Quantities in Nos (UNITCOUNT)', () => {
       assert.equal(res.success, true);
       const itemInsert = executed.find((e) => e.sql.includes('INSERT INTO tbFacilityReceiptItems'));
       const batchInsert = executed.find((e) => e.sql.includes('INSERT INTO tbFacilityReceiptBatches'));
+      const redundantShortQtyUpdate = executed.find((e) =>
+        e.sql.includes('UPDATE tbFacilityReceiptItems') && e.sql.includes('ShortQty = NVL')
+      );
       assert.equal(itemInsert.binds.receiptQty, 5000);
+      assert.equal(itemInsert.binds.shortQty, 0);
       assert.equal(batchInsert.binds.absRQty, 5000);
+      assert.equal(redundantShortQtyUpdate, undefined);
     } finally {
       db.getConnection = origGetConnection;
     }

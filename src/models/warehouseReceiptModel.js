@@ -224,33 +224,72 @@ async function getStockLocations(facilityId) {
 
 async function saveReceiptItem(facilityId, receiptId, payload) {
     let { facReceiptItemId, indentItemId, itemId, receiptQty, stockLocation, batches } = payload;
-    let query;
-    let params;
     let connection;
+
+    const parsedReceiptId = Number(receiptId);
+    const parsedIndentItemId = Number(indentItemId);
+    const parsedItemId = Number(itemId);
+    const parsedReceiptQty = Number(receiptQty || 0);
+    const normalizedStockLocation =
+        stockLocation !== undefined && stockLocation !== null && stockLocation !== ''
+            ? String(stockLocation)
+            : null;
+    const validBatches = Array.isArray(batches)
+        ? batches.filter((b) => b && b.batchNo && b.mfgDate && b.expDate)
+        : [];
+    const totalShortQty = validBatches.reduce((sum, b) => sum + Number(b.shortQty || 0), 0);
 
     try {
         connection = await db.getConnection();
+        // tbFacilityReceiptItems currently has no index in Oracle; allow slow segment writes without hitting 60s timeout
+        connection.callTimeout = Math.max(connection.callTimeout || 0, 120000);
+
+        if (!facReceiptItemId && Number.isFinite(parsedReceiptId) && Number.isFinite(parsedIndentItemId)) {
+            const existingRes = await connection.execute(
+                `SELECT FacReceiptItemID FROM tbFacilityReceiptItems
+                 WHERE FacReceiptID = :receiptId AND IndentItemID = :indentItemId`,
+                { receiptId: parsedReceiptId, indentItemId: parsedIndentItemId },
+                { outFormat: oracledb.OUT_FORMAT_OBJECT }
+            );
+            if (existingRes?.rows?.length > 0) {
+                facReceiptItemId = existingRes.rows[0].FACRECEIPTITEMID || existingRes.rows[0].FacReceiptItemID;
+            }
+        }
 
         if (facReceiptItemId) {
-            query = `
+            const parsedFacReceiptItemId = Number(facReceiptItemId);
+            const query = `
                 UPDATE tbFacilityReceiptItems
-                SET AbsRQty = :receiptQty, StockLocation = :stockLocation
+                SET AbsRQty = :receiptQty, StockLocation = :stockLocation, ShortQty = :shortQty
                 WHERE FacReceiptItemID = :facReceiptItemId
             `;
-            params = { receiptQty, stockLocation, facReceiptItemId };
-            await connection.execute(query, params);
-            
+            await connection.execute(query, {
+                receiptQty: parsedReceiptQty,
+                stockLocation: normalizedStockLocation,
+                shortQty: totalShortQty,
+                facReceiptItemId: parsedFacReceiptItemId
+            });
+
             // Delete existing batches for this item to re-insert
-            await connection.execute(`DELETE FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId`, [facReceiptItemId]);
+            await connection.execute(
+                `DELETE FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId`,
+                [parsedFacReceiptItemId]
+            );
+            facReceiptItemId = parsedFacReceiptItemId;
         } else {
-            query = `
+            const query = `
                 INSERT INTO tbFacilityReceiptItems 
-                (FacReceiptID, IndentItemID, ItemID, AbsRQty, StockLocation) 
-                VALUES (:receiptId, :indentItemId, :itemId, :receiptQty, :stockLocation)
+                (FacReceiptID, IndentItemID, ItemID, AbsRQty, StockLocation, ShortQty) 
+                VALUES (:receiptId, :indentItemId, :itemId, :receiptQty, :stockLocation, :shortQty)
                 RETURNING FacReceiptItemID INTO :outId
             `;
-            params = { 
-                receiptId, indentItemId, itemId, receiptQty, stockLocation,
+            const params = {
+                receiptId: parsedReceiptId,
+                indentItemId: parsedIndentItemId,
+                itemId: parsedItemId,
+                receiptQty: parsedReceiptQty,
+                stockLocation: normalizedStockLocation,
+                shortQty: totalShortQty,
                 outId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
             };
             const result = await connection.execute(query, params);
@@ -260,7 +299,7 @@ async function saveReceiptItem(facilityId, receiptId, payload) {
         }
 
         // Insert Batches
-        if (batches && batches.length > 0 && facReceiptItemId) {
+        if (validBatches.length > 0 && facReceiptItemId) {
             const batchQuery = `
                 INSERT INTO tbFacilityReceiptBatches
                 (FACReceiptItemID, ItemID, BatchNo, StockLocation, MfgDate, ExpDate, AbsRQty, ShortQty, qastatus)
@@ -269,29 +308,19 @@ async function saveReceiptItem(facilityId, receiptId, payload) {
                  TO_DATE(:mfgDate,'DD/MM/YYYY'), TO_DATE(:expDate,'DD/MM/YYYY'),
                  :absRQty, :shortQty, '1')
             `;
-            for (let b of batches) {
-                // Skip if missing critical batch info
-                if (!b.batchNo || !b.mfgDate || !b.expDate) continue;
-                
+            for (const b of validBatches) {
                 await connection.execute(batchQuery, {
-                    facReceiptItemId,
-                    itemId,
+                    facReceiptItemId: Number(facReceiptItemId),
+                    itemId: parsedItemId,
                     batchNo: b.batchNo,
-                    stockLocation,
+                    stockLocation: normalizedStockLocation,
                     mfgDate: b.mfgDate,
                     expDate: b.expDate,
-                    absRQty: b.issueQty || 0,
-                    shortQty: 0
+                    absRQty: Number(b.issueQty || 0),
+                    shortQty: Number(b.shortQty || 0)
                 });
             }
         }
-
-        await connection.execute(
-            `UPDATE tbFacilityReceiptItems
-             SET ShortQty = NVL((SELECT SUM(NVL(ShortQty, 0)) FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId), 0)
-             WHERE FacReceiptItemID = :facReceiptItemId`,
-            { facReceiptItemId }
-        );
 
         await connection.commit();
         return { success: true, message: 'Item and batches saved successfully' };

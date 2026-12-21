@@ -302,13 +302,19 @@ exports.getItems = async (req, res) => {
 exports.saveItem = async (req, res) => {
     let connection;
     try {
-        const { facReceiptId, indentItemId, itemId, facReceiptAbsQty, stockLocation, batches } = req.body;
-        
+        const { facReceiptId, indentItemId, itemId, facReceiptAbsQty, receiptQty, stockLocation, batches } = req.body;
+        const resolvedQty = Number(facReceiptAbsQty ?? receiptQty ?? 0);
+        const resolvedReceiptId = Number(facReceiptId || req.params?.facReceiptId);
+        const resolvedIndentItemId = Number(indentItemId);
+        const resolvedItemId = Number(itemId);
+        const resolvedLocation = stockLocation !== undefined && stockLocation !== null && stockLocation !== '' ? String(stockLocation) : null;
+
         connection = await db.getConnection();
+        connection.callTimeout = Math.max(connection.callTimeout || 0, 120000);
         
         // Check if duplicate (exists)
         const checkQuery = "SELECT FacReceiptItemID FROM tbFacilityReceiptItems WHERE FacReceiptID = :facReceiptId AND ItemID = :itemId";
-        const checkResult = await connection.execute(checkQuery, { facReceiptId: Number(facReceiptId), itemId: Number(itemId) }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+        const checkResult = await connection.execute(checkQuery, { facReceiptId: resolvedReceiptId, itemId: resolvedItemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         
         let facReceiptItemId;
         if (checkResult.rows && checkResult.rows.length > 0) {
@@ -318,13 +324,14 @@ exports.saveItem = async (req, res) => {
                 UPDATE tbFacilityReceiptItems 
                 SET IndentItemID = :indentItemId, 
                     AbsRQty = :facReceiptAbsQty,
-                    StockLocation = :stockLocation
+                    StockLocation = :stockLocation,
+                    ShortQty = 0
                 WHERE FacReceiptItemID = :facReceiptItemId
             `;
             await connection.execute(updateQuery, {
-                indentItemId: Number(indentItemId),
-                facReceiptAbsQty: Number(facReceiptAbsQty),
-                stockLocation: stockLocation ? String(stockLocation) : null,
+                indentItemId: resolvedIndentItemId,
+                facReceiptAbsQty: resolvedQty,
+                stockLocation: resolvedLocation,
                 facReceiptItemId: Number(facReceiptItemId)
             });
             
@@ -333,16 +340,16 @@ exports.saveItem = async (req, res) => {
         } else {
             // Insert
             const insertQuery = `
-                INSERT INTO tbFacilityReceiptItems (FacReceiptID, IndentItemID, ItemID, AbsRQty, StockLocation)
-                VALUES (:facReceiptId, :indentItemId, :itemId, :facReceiptAbsQty, :stockLocation)
+                INSERT INTO tbFacilityReceiptItems (FacReceiptID, IndentItemID, ItemID, AbsRQty, StockLocation, ShortQty)
+                VALUES (:facReceiptId, :indentItemId, :itemId, :facReceiptAbsQty, :stockLocation, 0)
                 RETURNING FacReceiptItemID INTO :outId
             `;
             const insertResult = await connection.execute(insertQuery, {
-                facReceiptId: Number(facReceiptId),
-                indentItemId: Number(indentItemId),
-                itemId: Number(itemId),
-                facReceiptAbsQty: Number(facReceiptAbsQty),
-                stockLocation: stockLocation ? String(stockLocation) : null,
+                facReceiptId: resolvedReceiptId,
+                indentItemId: resolvedIndentItemId,
+                itemId: resolvedItemId,
+                facReceiptAbsQty: resolvedQty,
+                stockLocation: resolvedLocation,
                 outId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
             });
             facReceiptItemId = insertResult.outBinds.outId[0];
@@ -362,9 +369,9 @@ exports.saveItem = async (req, res) => {
                 if (!b.batchNo || !b.mfgDate || !b.expDate) continue;
                 await connection.execute(batchQuery, {
                     facReceiptItemId,
-                    itemId: Number(itemId),
+                    itemId: resolvedItemId,
                     batchNo: b.batchNo,
-                    stockLocation: stockLocation ? String(stockLocation) : null,
+                    stockLocation: resolvedLocation,
                     mfgDate: b.mfgDate,
                     expDate: b.expDate,
                     absRQty: Number(b.issueQty || 0),

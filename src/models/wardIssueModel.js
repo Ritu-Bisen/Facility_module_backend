@@ -514,10 +514,14 @@ async function getIncompleteIssue(facilityId) {
         SELECT t.IssueID, t.IssueNo, t.WardID, t.IssueDate, t.WRequestDate, t.WRequestBy, t.Status, w.WardName
         FROM tbFacilityIssues t
         LEFT JOIN masFacilityWards w ON t.WardID = w.WardID
+        INNER JOIN masAccYearSettings m1
+            ON (TRUNC(t.IssueDate) BETWEEN TRUNC(m1.StartDate) AND TRUNC(m1.EndDate))
         WHERE t.FacilityID = :facilityId
           AND NVL(t.Status, 'IN') = 'IN'
           AND t.IssueType = 'NO'
-          AND ROWNUM = 1
+          AND TRUNC(SYSDATE) BETWEEN TRUNC(m1.StartDate) AND TRUNC(m1.EndDate)
+        ORDER BY t.IssueDate DESC, t.IssueID DESC
+        FETCH FIRST 1 ROWS ONLY
     `;
     const result = await db.execute(query, { facilityId });
     if (result.rows.length > 0) {

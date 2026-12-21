@@ -1,4 +1,5 @@
 const warehouseReceiptModel = require('../models/warehouseReceiptModel');
+const logger = require('../utils/logger');
 
 async function getWarehouseIndents(req, res) {
     try {
@@ -103,7 +104,7 @@ async function saveReceiptItem(req, res) {
         await warehouseReceiptModel.saveReceiptItem(facilityId, receiptId, payload);
         res.json({ success: true, message: 'Item saved successfully' });
     } catch (error) {
-        console.error('Error in saveReceiptItem:', error);
+        logger.error(`Error in saveReceiptItem route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         res.status(500).json({ success: false, message: 'Failed to save receipt item' });
     }
 }
