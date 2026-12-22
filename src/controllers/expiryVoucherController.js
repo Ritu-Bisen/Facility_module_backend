@@ -232,14 +232,15 @@ exports.saveHeader = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid Date format. Expected DD-MM-YYYY' });
     }
 
+    let finalIssueNo = '';
+    if (issueId === '0' || !issueId) {
+      // Generate issue number before acquiring transactional connection to avoid holding 2 pooled connections
+      finalIssueNo = await generateNextIssueNo(facilityId, issueDate.trim());
+    }
+
     connection = await db.getConnection();
 
-    let finalIssueNo = '';
-
     if (issueId === '0' || !issueId) {
-      // 1. Generate new issue number
-      finalIssueNo = await generateNextIssueNo(facilityId, issueDate.trim());
-
       // 2. Insert into tbFacilityIssues
       const maxIdRes = await connection.execute(
         'SELECT NVL(MAX(IssueID), 0) + 1 AS NEWID FROM tbFacilityIssues',

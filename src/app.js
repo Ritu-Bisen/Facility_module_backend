@@ -127,6 +127,8 @@ app.use(express.json({ limit: '1gb' }));
 app.use(express.urlencoded({ limit: '1gb', extended: true }));
 
 const sanitizeMiddleware = require('./middleware/sanitizeMiddleware');
+const { compressionMiddleware } = require('./middleware/compressionMiddleware');
+app.use(compressionMiddleware);
 app.use(sanitizeMiddleware);
 
 // Automatic logging to USERS_LOGS table for all API operations (Disabled for now)

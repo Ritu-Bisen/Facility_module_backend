@@ -1,28 +1,33 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const cache = require('../utils/memoryCache');
+
+const MASTER_TTL_MS = 5 * 60 * 1000;
 
 /**
  * Get Financial Years for DAO Approval
  */
 async function getDaoFinYears() {
-  try {
-    const query = `
-      select accyrsetid, accyear,
-             case when sysdate between startdate and enddate then 'Y' else 'N' end as is_current
-      from masaccyearsettings 
-      where accyrsetid > 537 
-      order by accyrsetid desc
-    `;
-    const res = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    return (res.rows || []).map(r => ({
-      accYrSetId: r.ACCYRSETID || r.accyrsetid,
-      accYear: r.ACCYEAR || r.accyear,
-      isCurrent: (r.IS_CURRENT || r.is_current) === 'Y'
-    }));
-  } catch (error) {
-    console.error('Error fetching DAO Fin Years:', error);
-    throw error;
-  }
+  return cache.getOrLoad('dao:fin-years', MASTER_TTL_MS, async () => {
+    try {
+      const query = `
+        select accyrsetid, accyear,
+               case when sysdate between startdate and enddate then 'Y' else 'N' end as is_current
+        from masaccyearsettings 
+        where accyrsetid > 537 
+        order by accyrsetid desc
+      `;
+      const res = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+      return (res.rows || []).map(r => ({
+        accYrSetId: r.ACCYRSETID || r.accyrsetid,
+        accYear: r.ACCYEAR || r.accyear,
+        isCurrent: (r.IS_CURRENT || r.is_current) === 'Y'
+      }));
+    } catch (error) {
+      console.error('Error fetching DAO Fin Years:', error);
+      throw error;
+    }
+  });
 }
 
 /**
@@ -30,24 +35,26 @@ async function getDaoFinYears() {
  * Select categories from MasSubItemCategory for AYUSH: categoryid in (61,59,60,58,54)
  */
 async function getDaoCategories() {
-  try {
-    const strquery = `
-      select sc.subcatid, c.categoryid, sc.catname || ' (' || categoryname || ')' as categoryname
-      from masitemcategories c
-      inner join MasSubItemCategory sc on sc.categoryid = c.categoryid
-      where c.categoryid in (61, 59, 60, 58, 54) 
-      order by sc.subcatid
-    `;
-    const res = await db.execute(strquery, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    return (res.rows || []).map(r => ({
-      subcatId: r.SUBCATID,
-      categoryId: r.CATEGORYID,
-      categoryName: r.CATEGORYNAME
-    }));
-  } catch (error) {
-    console.error('Error fetching DAO Categories:', error);
-    throw error;
-  }
+  return cache.getOrLoad('dao:categories', MASTER_TTL_MS, async () => {
+    try {
+      const strquery = `
+        select sc.subcatid, c.categoryid, sc.catname || ' (' || categoryname || ')' as categoryname
+        from masitemcategories c
+        inner join MasSubItemCategory sc on sc.categoryid = c.categoryid
+        where c.categoryid in (61, 59, 60, 58, 54) 
+        order by sc.subcatid
+      `;
+      const res = await db.execute(strquery, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+      return (res.rows || []).map(r => ({
+        subcatId: r.SUBCATID,
+        categoryId: r.CATEGORYID,
+        categoryName: r.CATEGORYNAME
+      }));
+    } catch (error) {
+      console.error('Error fetching DAO Categories:', error);
+      throw error;
+    }
+  });
 }
 
 /**
@@ -137,8 +144,11 @@ async function getDaoFacilityItems(facilityId, finYearId, itemId) {
 
     const res = await db.execute(strSQL, { facId, fyId, itmId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     return (res.rows || []).map((r, idx) => {
-      const bmoApprovedQty = Number(r.BMOAPPROVEDQTY !== undefined ? r.BMOAPPROVEDQTY : r.ANLQTY || 0);
-      const isApproved = (Number(r.BMOAPPROVEDQTY1 || 0) > 0 && r.CMHOAPRSTATUS === 'Y');
+      const bmoApprovedQty =
+        r.BMOAPPROVEDQTY !== undefined && r.BMOAPPROVEDQTY !== null
+          ? Number(r.BMOAPPROVEDQTY)
+          : Number(r.ANLQTY || 0);
+      const isApproved = r.CMHOAPRSTATUS === 'Y';
       return {
         slNo: idx + 1,
         anualIndentId: r.ANUALINDENTID,
@@ -170,7 +180,7 @@ async function approveDaoItem(anualIndentId, itemId, facilityId, finYearId, appr
     const itmId = Number(itemId);
     const facId = Number(facilityId);
     const fyId = Number(finYearId) || 547;
-    const aprQty = Number(approveQty) || 0;
+    const aprQty = Math.max(0, Number(approveQty ?? 0) || 0);
 
     const strQuery = `
       update Anualindent 
@@ -198,24 +208,24 @@ async function approveDaoBatchItems(items, finYearId) {
     connection = await db.getConnection();
     const fyId = Number(finYearId) || 547;
 
-    for (const item of items) {
-      const aiId = Number(item.anualIndentId);
-      const itmId = Number(item.itemId);
-      const facId = Number(item.facilityId);
-      const aprQty = Number(item.bmoApprovedQty !== undefined ? item.bmoApprovedQty : (item.anlQty || 0));
+    const binds = items.map(item => ({
+      aprQty: Math.max(0, Number(item.bmoApprovedQty ?? item.anlQty ?? 0) || 0),
+      aiId: Number(item.anualIndentId),
+      itmId: Number(item.itemId),
+      facId: Number(item.facilityId),
+      fyId
+    }));
 
-      const strQuery = `
-        update Anualindent 
-        set CMHOAPPROVEDQTY = :aprQty, CMHOAPRSTATUS = 'Y'  
-        where ANUALINDENTID = :aiId 
-          and itemid = :itmId 
-          and facilityid = :facId  
-          and accyrsetid = :fyId
-      `;
-      await connection.execute(strQuery, { aprQty, aiId, itmId, facId, fyId });
-    }
+    const strQuery = `
+      update Anualindent 
+      set CMHOAPPROVEDQTY = :aprQty, CMHOAPRSTATUS = 'Y'  
+      where ANUALINDENTID = :aiId 
+        and itemid = :itmId 
+        and facilityid = :facId  
+        and accyrsetid = :fyId
+    `;
+    await connection.executeMany(strQuery, binds, { autoCommit: true });
 
-    await connection.commit();
     return { success: true, count: items.length };
   } catch (error) {
     if (connection) {
@@ -272,50 +282,33 @@ async function getDaoDispatchDetails(facilityId, finYearId) {
  * Save Dispatch Details (btnsave_Click)
  */
 async function saveDaoDispatchDetails(facilityId, finYearId, dispatchNo, dispatchDate) {
-  let connection;
   try {
-    connection = await db.getConnection();
     const facId = Number(facilityId) || 0;
     const fyId = Number(finYearId) || 547;
     const dispNo = String(dispatchNo || '').trim();
     const dispDate = String(dispatchDate || '').trim();
 
-    const astr = `
-      select a.indentid  
-      from masAnualindent a 
-      inner join masfacilities mf on mf.facilityid = a.facilityid   
-      where a.accyrsetid = :fyId 
-        and mf.facilitytypeid = 371 
-        and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14) 
-        and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
+    const updateSql = `
+      update masAnualIndent
+      set dispatchno = :dispNo,
+          dispatchdate = TO_DATE(:dispDate, 'DD-MM-YYYY')
+      where accyrsetid = :fyId
+        and indentid in (
+          select a.indentid
+          from masAnualindent a
+          inner join masfacilities mf on mf.facilityid = a.facilityid
+          where a.accyrsetid = :fyId
+            and mf.facilitytypeid = 371
+            and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+            and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
+        )
     `;
 
-    const dt = await connection.execute(astr, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    const rows = dt.rows || [];
-
-    for (const r of rows) {
-      const indentId = r.INDENTID;
-      const strlqr = `
-        update masAnualIndent  
-        set dispatchno = :dispNo, 
-            dispatchdate = TO_DATE(:dispDate, 'DD-MM-YYYY') 
-        where accyrsetid = :fyId and indentid = :indentId
-      `;
-      await connection.execute(strlqr, { dispNo, dispDate, fyId, indentId });
-    }
-
-    await connection.commit();
-    return { success: true, count: rows.length };
+    const res = await db.execute(updateSql, { dispNo, dispDate, fyId, facId }, { autoCommit: true });
+    return { success: true, count: res.rowsAffected || 0 };
   } catch (error) {
-    if (connection) {
-      try { await connection.rollback(); } catch (e) {}
-    }
     console.error('Error saving DAO dispatch details:', error);
     throw error;
-  } finally {
-    if (connection) {
-      try { await connection.close(); } catch (e) {}
-    }
   }
 }
 
@@ -340,9 +333,6 @@ async function freezeDaoIndent(facilityId, finYearId) {
         and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId) 
         and a.facilityid not in (:facId)
     `;
-    const resSubmitted = await connection.execute(strSubmitted, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    const submittedCount = Number(resSubmitted.rows?.[0]?.CNT || 0);
-
     const strTotal = `
       select count(facilityid) as cnt 
       from masfacilities 
@@ -351,7 +341,11 @@ async function freezeDaoIndent(facilityId, finYearId) {
         and districtid in (select distinct districtid from masfacilities where facilityid = :facId) 
         and facilityid not in (:facId)
     `;
-    const resTotal = await connection.execute(strTotal, { facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const [resSubmitted, resTotal] = await Promise.all([
+      connection.execute(strSubmitted, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
+      connection.execute(strTotal, { facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
+    ]);
+    const submittedCount = Number(resSubmitted.rows?.[0]?.CNT || 0);
     const totalCount = Number(resTotal.rows?.[0]?.CNT || 0);
 
     if (submittedCount !== totalCount) {
@@ -428,30 +422,22 @@ async function freezeDaoIndent(facilityId, finYearId) {
     }
 
     // 3. Freeze update: CMHOAPPROVE = 'C'
-    const astr = `
-      select a.indentid  
-      from masAnualindent a 
-      inner join masfacilities mf on mf.facilityid = a.facilityid   
-      where a.accyrsetid = :fyId 
-        and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14) 
-        and mf.facilitytypeid = 371 
-        and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
+    const freezeSql = `
+      update masAnualindent
+      set CMHOAPPROVE = 'C'
+      where accyrsetid = :fyId
+        and indentid in (
+          select a.indentid
+          from masAnualindent a
+          inner join masfacilities mf on mf.facilityid = a.facilityid
+          where a.accyrsetid = :fyId
+            and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+            and mf.facilitytypeid = 371
+            and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
+        )
     `;
-    const dt = await connection.execute(astr, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    const rows = dt.rows || [];
-
-    for (const r of rows) {
-      const indentId = r.INDENTID;
-      const strSQL = `
-        update masAnualindent 
-        set CMHOAPPROVE = 'C' 
-        where accyrsetid = :fyId and indentid = :indentId
-      `;
-      await connection.execute(strSQL, { fyId, indentId });
-    }
-
-    await connection.commit();
-    return { success: true, message: 'Approved & Freezed Successfully', count: rows.length };
+    const freezeRes = await connection.execute(freezeSql, { fyId, facId }, { autoCommit: true });
+    return { success: true, message: 'Approved & Freezed Successfully', count: freezeRes.rowsAffected || 0 };
   } catch (error) {
     if (connection) {
       try { await connection.rollback(); } catch (e) {}

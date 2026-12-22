@@ -1,4 +1,7 @@
 const db = require('../config/db');
+const cache = require('../utils/memoryCache');
+
+const MASTER_TTL_MS = 5 * 60 * 1000;
 
 async function getWards(facilityId) {
     const query = `
@@ -585,14 +588,16 @@ async function checkOpeningStockReceipt(facilityId) {
 }
 
 async function getAccYears() {
-    const query = `
-        SELECT AccYrSetID, SHAccYear
-        FROM masAccYearSettings
-        ORDER BY StartDate DESC
-    `;
-    const oracledb = require('oracledb');
-    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    return result.rows;
+    return cache.getOrLoad('ward-issue:acc-years', MASTER_TTL_MS, async () => {
+        const query = `
+            SELECT AccYrSetID, SHAccYear
+            FROM masAccYearSettings
+            ORDER BY StartDate DESC
+        `;
+        const oracledb = require('oracledb');
+        const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+        return result.rows;
+    });
 }
 
 async function getWardIssuesList(facilityId, status, accYrSetId, itemId) {

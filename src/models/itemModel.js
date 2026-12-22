@@ -1,5 +1,8 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const cache = require('../utils/memoryCache');
+
+const MASTER_TTL_MS = 5 * 60 * 1000;
 
 async function getItemDetails(itemId) {
   const query = `
@@ -41,32 +44,36 @@ async function getItemDetails(itemId) {
 }
 
 async function getDrugs() {
-  const query = `
-    SELECT itemid, itemcode, itemname, strength1
-    FROM vmasitems
-    ORDER BY itemname
-  `;
+  return cache.getOrLoad('items:drugs', MASTER_TTL_MS, async () => {
+    const query = `
+      SELECT itemid, itemcode, itemname, strength1
+      FROM vmasitems
+      ORDER BY itemname
+    `;
 
-  const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  return result.rows.map(row => ({
-    itemid: row.ITEMID || row.itemid,
-    itemcode: row.ITEMCODE || row.itemcode,
-    itemname: row.ITEMNAME || row.itemname,
-    strength1: row.STRENGTH1 || row.strength1
-  }));
+    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return result.rows.map(row => ({
+      itemid: row.ITEMID || row.itemid,
+      itemcode: row.ITEMCODE || row.itemcode,
+      itemname: row.ITEMNAME || row.itemname,
+      strength1: row.STRENGTH1 || row.strength1
+    }));
+  });
 }
 
 async function getItemTypes() {
-  const query = `
-    SELECT itemtypeid, itemtypename 
-    FROM masitemtypes
-    ORDER BY itemtypename
-  `;
-  const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  return result.rows.map(row => ({
-    itemTypeId: row.ITEMTYPEID,
-    itemTypeName: row.ITEMTYPENAME
-  }));
+  return cache.getOrLoad('items:types', MASTER_TTL_MS, async () => {
+    const query = `
+      SELECT itemtypeid, itemtypename 
+      FROM masitemtypes
+      ORDER BY itemtypename
+    `;
+    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return result.rows.map(row => ({
+      itemTypeId: row.ITEMTYPEID,
+      itemTypeName: row.ITEMTYPENAME
+    }));
+  });
 }
 
 module.exports = {

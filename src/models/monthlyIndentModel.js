@@ -1,5 +1,8 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const cache = require('../utils/memoryCache');
+
+const MASTER_TTL_MS = 5 * 60 * 1000;
 
 /**
  * Fetch the list of Monthly Indent / NOC requests for a facility.
@@ -60,7 +63,7 @@ async function getNocList(facilityId, accYrSetId, status) {
  */
 async function getIncompleteNoc(facilityId) {
   const query = `
-    SELECT NOCID, NOCNumber, NOCDATE
+    SELECT NOCID, NOCNumber, TO_CHAR(NOCDATE, 'dd-mm-yyyy') AS NOCDATE, ACCYRSETID, PROGRAMID
     FROM MASCGMSCNOC
     WHERE STATUS = 'I'
       AND FACILITYID = :facilityId
@@ -124,39 +127,45 @@ async function generateNocNumber(facilityId) {
  * Get all available programs.
  */
 async function getPrograms() {
-  const query = `
-    SELECT PROGRAMID, PROGRAM as PROGRAMNAME
-    FROM MASPROGRAM
-    ORDER BY PROGRAM
-  `;
-  const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  return result.rows;
+  return cache.getOrLoad('monthly-indent:programs', MASTER_TTL_MS, async () => {
+    const query = `
+      SELECT PROGRAMID, PROGRAM as PROGRAMNAME
+      FROM MASPROGRAM
+      ORDER BY PROGRAM
+    `;
+    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return result.rows;
+  });
 }
 
 /**
  * Get all available item categories.
  */
 async function getItemCategories() {
-  const query = `
-    SELECT MCID, MCATEGORY
-    FROM MASITEMMAINCATEGORY
-    ORDER BY MCID
-  `;
-  const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  return result.rows;
+  return cache.getOrLoad('monthly-indent:item-categories', MASTER_TTL_MS, async () => {
+    const query = `
+      SELECT MCID, MCATEGORY
+      FROM MASITEMMAINCATEGORY
+      ORDER BY MCID
+    `;
+    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return result.rows;
+  });
 }
 
 /**
  * Get all available item types.
  */
 async function getItemTypes() {
-  const query = `
-    SELECT ITEMTYPEID, ITEMTYPENAME
-    FROM MASITEMTYPES
-    ORDER BY ITEMTYPENAME
-  `;
-  const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  return result.rows;
+  return cache.getOrLoad('monthly-indent:item-types', MASTER_TTL_MS, async () => {
+    const query = `
+      SELECT ITEMTYPEID, ITEMTYPENAME
+      FROM MASITEMTYPES
+      ORDER BY ITEMTYPENAME
+    `;
+    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    return result.rows;
+  });
 }
 
 /**
@@ -453,7 +462,7 @@ async function getNocItems(nocId, facilityId = null, isMC = false) {
   const result = await db.execute(query, { nocId: safeNocId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
   
   if (safeFacId && result.rows && result.rows.length > 0) {
-    for (let row of result.rows) {
+    await Promise.all(result.rows.map(async (row) => {
       try {
         const stockDetails = await getItemStockDetails(safeFacId, row.ITEMID, isMC);
         if (row.WHSTOCK === null || row.WHSTOCK === undefined) row.WHSTOCK = stockDetails.whStock;
@@ -474,7 +483,7 @@ async function getNocItems(nocId, facilityId = null, isMC = false) {
       } catch (err) {
         console.error('Error fetching dynamic stock for saved item:', err);
       }
-    }
+    }));
   }
 
   return result.rows || [];
@@ -1650,105 +1659,20 @@ WHERE tb.issuetype = 'NO' and sysdate between ay.startdate and ay.enddate
 }
 
 async function getItemStockDetails(facilityId, itemId, isMC = false) {
-  // 1. Get warehouse ID for facility
   const whQuery = `SELECT warehouseid FROM masfacilitywh WHERE facilityid = :facilityId`;
-  const whRes = await db.execute(whQuery, { facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  const whId = whRes.rows.length > 0 ? whRes.rows[0].WAREHOUSEID : '0';
-
-  // 2. Get Unit Count and Item Details safely
-  let unitCount = 1, strength = '', sku = '', edlType = '', itemTypeName = '', itemCode = '', itemName = '';
-  
-  try {
-    const unitQuery = `SELECT NVL(UNITCOUNT, 1) as UNITCOUNT, STRENGTH1, UNIT, ITEMCODE, ITEMNAME FROM masitems WHERE itemid = :itemId`;
-    const unitRes = await db.execute(unitQuery, { itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    if (unitRes.rows.length > 0) {
-      unitCount = unitRes.rows[0].UNITCOUNT || 1;
-      strength = unitRes.rows[0].STRENGTH1;
-      sku = unitRes.rows[0].UNIT;
-      itemCode = unitRes.rows[0].ITEMCODE || '';
-      itemName = unitRes.rows[0].ITEMNAME || '';
-    }
-  } catch (e) {
-    console.error('Error fetching unit details:', e);
-  }
-
-  try {
-    const typeQuery = `SELECT t.ITEMTYPENAME FROM MASITEMS m JOIN MASITEMTYPES t ON t.ITEMTYPEID = m.ITEMTYPEID WHERE m.itemid = :itemId`;
-    const typeRes = await db.execute(typeQuery, { itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    if (typeRes.rows.length > 0) {
-      itemTypeName = typeRes.rows[0].ITEMTYPENAME;
-    }
-  } catch (e) {
-    console.error('Error fetching type details:', e);
-  }
-
-  try {
-    const edlQuery = `SELECT NVL(EDLCAT, 0) as EDLCAT, ISEDL FROM MASITEMS WHERE itemid = :itemId`;
-    const edlRes = await db.execute(edlQuery, { itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    if (edlRes.rows.length > 0) {
-      edlType = edlRes.rows[0].EDLCAT > 0 ? String(edlRes.rows[0].EDLCAT) : (edlRes.rows[0].ISEDL == 1 ? 'Y' : 'Non-EDL');
-    }
-  } catch (e) {
-    console.error('Error fetching edl details:', e);
-  }
-
-  // 3. WH Stock (Ready & QC)
-  let readyStock = 0, qcStock = 0;
-  if (isMC) {
-    const whReadyQcQueryMC = `
-      select A.itemid,
-             (case when sum( A.ReadyForIssue)>0 then sum( A.ReadyForIssue) else 0 end) as ReadyForIssue,
-             (case when sum(nvl(Pending,0)) >0 then sum(nvl(Pending,0)) else 0 end) Pending 
-      from  
-      (  
-        select mi.itemid,w.WAREHOUSENAME,mi.ITEMCODE, b.inwno,mi.ITEMNAME , mi.strength1 ,mi.unit as SKU , (case when b.qastatus ='1' then (nvl(b.absrqty,0) - nvl(iq.issueqty,0)) end) ReadyForIssue, 
-        (case when b.qastatus = 0 or b.qastatus = 3 then (nvl(b.absrqty,0)- nvl(iq.issueqty,0)) end) Pending 
-        from tbreceiptbatches b  
-        inner join tbreceiptitems i on b.receiptitemid=i.receiptitemid 
-        inner join tbreceipts t on t.receiptid=i.receiptid 
-        inner join masitems mi on mi.itemid=i.itemid 
-        inner join MASWAREHOUSES w  on w.warehouseid=t.warehouseid  
-        left outer join 
-        (  
-          select  tb.warehouseid,tbi.itemid,tbo.inwno,sum(nvl(tbo.issueqty,0)) issueqty   
-          from tboutwards tbo, tbindentitems tbi , tbindents tb 
-          where  tbo.indentitemid=tbi.indentitemid and tbi.indentid=tb.indentid and tb.status = 'C' and tb.notindpdmis is null and tbo.notindpdmis is null and tbi.notindpdmis is null 
-          group by tbi.itemid,tb.warehouseid,tbo.inwno  
-        ) iq on b.inwno = Iq.inwno and iq.itemid=i.itemid and iq.warehouseid=t.warehouseid  
-        Where  T.Status = 'C'  And (b.Whissueblock = 0 or b.Whissueblock is null)  and w.warehouseid= :whId and t.notindpdmis is null and b.notindpdmis is null  and i.notindpdmis is null 
-      ) A 
-      inner join masitems mia on mia.ITEMCODE=A.ITEMCODE  
-      inner join masitemcategories mc on mc.CategoryID=mia.CategoryID
-      where A.itemid= :itemId
-      group by WAREHOUSENAME,A.itemcode,A.itemid
-      having sum(nvl(A.ReadyForIssue,0)) >0 or  sum(nvl(A.Pending,0)) >0 
-    `;
-    try {
-      const mcStockRes = await db.execute(whReadyQcQueryMC, { itemId, whId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      if (mcStockRes.rows.length > 0) {
-        readyStock = parseInt(mcStockRes.rows[0].READYFORISSUE || 0) * unitCount;
-        qcStock = parseInt(mcStockRes.rows[0].PENDING || 0) * unitCount;
-      }
-    } catch(e) {}
-  } else {
-    const stockQuery = `Select NVL(cgmscl.getStockWH1(:itemId, :whId), '0-0') as WHStock from dual`;
-    try {
-      const stockRes = await db.execute(stockQuery, { itemId, whId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      if (stockRes.rows.length > 0) {
-        const data = stockRes.rows[0].WHSTOCK.split('-');
-        readyStock = parseInt(data[0] || 0) * unitCount;
-        qcStock = parseInt(data[1] || 0) * unitCount;
-      }
-    } catch(e) {}
-  }
-
-  // 4. Est Date
-  let estDate = null;
-  try {
-    const estDateQuery = `Select cgmscl.getQCPassDate(:itemId, :whId) as EstDate from dual`;
-    const estDateRes = await db.execute(estDateQuery, { itemId, whId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    estDate = estDateRes.rows.length > 0 ? estDateRes.rows[0].ESTDATE : null;
-  } catch(e) {}
+  const itemDetailsQuery = `
+    SELECT NVL(m.UNITCOUNT, 1) AS UNITCOUNT,
+           m.STRENGTH1,
+           m.UNIT,
+           m.ITEMCODE,
+           m.ITEMNAME,
+           NVL(m.EDLCAT, 0) AS EDLCAT,
+           m.ISEDL,
+           t.ITEMTYPENAME
+    FROM masitems m
+    LEFT JOIN MASITEMTYPES t ON t.ITEMTYPEID = m.ITEMTYPEID
+    WHERE m.itemid = :itemId
+  `;
 
   // 5. Facility Stock
   const facStockQuery = `
@@ -1784,17 +1708,9 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
           and (case when b.qastatus = '1' then (nvl(b.absrqty,0) - nvl(iq.issueqty,0)) end) > 0
     )
   `;
-  let facStock = 0;
-  try {
-    const facStockRes = await db.execute(facStockQuery, { facilityId, itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-    facStock = facStockRes.rows.length > 0 ? facStockRes.rows[0].FACSTOCK : 0;
-  } catch(e) {}
 
-  // 6. Annual Indent Details
-  let balAiQty = 0, aiQty = 0, whIssueQty = 0, nocQty = 0, tranIssueQty = 0, tranQtyRecv = 0;
-
-  if (isMC) {
-    const aiQueryMC = `
+  const aiQuery = isMC
+    ? `
       select 
         nvl(Indentqty,0)*nvl(m.unitcount,1) AIQTY,
         nvl(issueqty,0)*nvl(m.unitcount,1) WHISSUEQTY,
@@ -1832,18 +1748,8 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
         and mn.nocdate between (select startdate from masaccyearsettings where sysdate between startdate and enddate and rownum = 1) and (select enddate from masaccyearsettings where sysdate between startdate and enddate and rownum = 1)
         group by mn.facilityid,mni.itemid 
       ) Noc on Noc.itemid=m.itemid where m.itemid=:itemId
-    `;
-    try {
-      const aiResMC = await db.execute(aiQueryMC, { facilityId, itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      if (aiResMC.rows.length > 0) {
-        balAiQty = aiResMC.rows[0].BALAIQTY;
-        aiQty = aiResMC.rows[0].AIQTY;
-        whIssueQty = aiResMC.rows[0].WHISSUEQTY;
-        nocQty = aiResMC.rows[0].NOCQTY;
-      }
-    } catch(e) {}
-  } else {
-    const aiQueryDHS = `
+    `
+    : `
       select nvl(Indentqty,0) Indentqty,
              nvl(issueqty,0)*nvl(m.unitcount,1) issueqty,
              nvl(Noc.NOcQty,0)*nvl(m.unitcount,1) NOcQty,
@@ -1907,25 +1813,9 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
       ) ITI on ITI.itemid = :itemId 
       where m.itemid = :itemId
     `;
-    try {
-      const aiRes = await db.execute(aiQueryDHS, { facilityId, itemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      if (aiRes.rows.length > 0) {
-        balAiQty = Number(aiRes.rows[0].BALINDENTQTY) || 0;
-        aiQty = Number(aiRes.rows[0].INDENTQTY) || 0;
-        whIssueQty = Number(aiRes.rows[0].ISSUEQTY) || 0;
-        nocQty = Number(aiRes.rows[0].NOCQTY) || 0;
-        tranIssueQty = Number(aiRes.rows[0].TRANISSUEQTY) || 0;
-        tranQtyRecv = Number(aiRes.rows[0].TRANQTYRECV) || 0;
-      }
-    } catch(e) {
-      console.error('Error fetching DHS AI details:', e);
-    }
-  }
 
-  // 7. Other WH Stock
-  let otherWhStock = 0;
-  if (isMC) {
-    const otherWhQueryMC = `
+  const otherWhQuery = isMC
+    ? `
       select nvl(sum(Ready_QC),0) stk from ( select (case when sum( A.ReadyForIssue)>0 then sum( A.ReadyForIssue) else 0 end)  Ready_QC
               from 
              (                   
@@ -1951,13 +1841,8 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
              ) A 
              group by WAREHOUSENAME,A.itemcode,A.ItemName, A.strength1,A.SKU  
             having sum(nvl(A.ReadyForIssue,0)) >0 or  sum(nvl(A.Pending,0)) >0 )
-    `;
-    try {
-      const otherWhRes = await db.execute(otherWhQueryMC, { itemId, facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      otherWhStock = parseInt(otherWhRes.rows.length > 0 ? otherWhRes.rows[0].STK : 0) * unitCount;
-    } catch(e) { }
-  } else {
-    const otherWhQueryDHS = `
+    `
+    : `
       select nvl(sum(Ready_QC),0) stk from ( select (case when sum( A.ReadyForIssue)>0 then sum( A.ReadyForIssue) else 0 end) Ready_QC
       from 
       ( 
@@ -1985,14 +1870,113 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
       group by WAREHOUSENAME,A.itemcode,A.ItemName, A.strength1,A.SKU 
       having sum(nvl(A.ReadyForIssue,0)) >0 or sum(nvl(A.Pending,0)) >0 )
     `;
-    try {
-      const otherWhRes = await db.execute(otherWhQueryDHS, { itemId, facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      if (otherWhRes.rows.length > 0) {
-        otherWhStock = Number(otherWhRes.rows[0].STK) || 0;
-      }
-    } catch(e) {
-      console.error('Error fetching DHS other WH stock:', e);
+
+  const execSafe = (sql, binds) =>
+    db.execute(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT }).catch((e) => {
+      console.error('getItemStockDetails sub-query error:', e.message);
+      return { rows: [] };
+    });
+
+  // Round-trip 1: fetch warehouseId, item metadata, facility stock, AI details, and other WH stock concurrently
+  const [whRes, itemRes, facStockRes, aiRes, otherWhRes] = await Promise.all([
+    execSafe(whQuery, { facilityId }),
+    execSafe(itemDetailsQuery, { itemId }),
+    execSafe(facStockQuery, { facilityId, itemId }),
+    execSafe(aiQuery, { facilityId, itemId }),
+    execSafe(otherWhQuery, { itemId, facilityId }),
+  ]);
+
+  const whId = whRes.rows.length > 0 ? whRes.rows[0].WAREHOUSEID : '0';
+
+  let unitCount = 1, strength = '', sku = '', edlType = '', itemTypeName = '', itemCode = '', itemName = '';
+  if (itemRes.rows.length > 0) {
+    const r = itemRes.rows[0];
+    unitCount = r.UNITCOUNT || 1;
+    strength = r.STRENGTH1;
+    sku = r.UNIT;
+    itemCode = r.ITEMCODE || '';
+    itemName = r.ITEMNAME || '';
+    itemTypeName = r.ITEMTYPENAME || '';
+    edlType = r.EDLCAT > 0 ? String(r.EDLCAT) : (r.ISEDL == 1 ? 'Y' : 'Non-EDL');
+  }
+
+  // Round-trip 2: WH stock & QC release date concurrently
+  const whReadyQcQueryMC = `
+    select A.itemid,
+           (case when sum( A.ReadyForIssue)>0 then sum( A.ReadyForIssue) else 0 end) as ReadyForIssue,
+           (case when sum(nvl(Pending,0)) >0 then sum(nvl(Pending,0)) else 0 end) Pending 
+    from  
+    (  
+      select mi.itemid,w.WAREHOUSENAME,mi.ITEMCODE, b.inwno,mi.ITEMNAME , mi.strength1 ,mi.unit as SKU , (case when b.qastatus ='1' then (nvl(b.absrqty,0) - nvl(iq.issueqty,0)) end) ReadyForIssue, 
+      (case when b.qastatus = 0 or b.qastatus = 3 then (nvl(b.absrqty,0)- nvl(iq.issueqty,0)) end) Pending 
+      from tbreceiptbatches b  
+      inner join tbreceiptitems i on b.receiptitemid=i.receiptitemid 
+      inner join tbreceipts t on t.receiptid=i.receiptid 
+      inner join masitems mi on mi.itemid=i.itemid 
+      inner join MASWAREHOUSES w  on w.warehouseid=t.warehouseid  
+      left outer join 
+      (  
+        select  tb.warehouseid,tbi.itemid,tbo.inwno,sum(nvl(tbo.issueqty,0)) issueqty   
+        from tboutwards tbo, tbindentitems tbi , tbindents tb 
+        where  tbo.indentitemid=tbi.indentitemid and tbi.indentid=tb.indentid and tb.status = 'C' and tb.notindpdmis is null and tbo.notindpdmis is null and tbi.notindpdmis is null 
+        group by tbi.itemid,tb.warehouseid,tbo.inwno  
+      ) iq on b.inwno = Iq.inwno and iq.itemid=i.itemid and iq.warehouseid=t.warehouseid  
+      Where  T.Status = 'C'  And (b.Whissueblock = 0 or b.Whissueblock is null)  and w.warehouseid= :whId and t.notindpdmis is null and b.notindpdmis is null  and i.notindpdmis is null 
+    ) A 
+    inner join masitems mia on mia.ITEMCODE=A.ITEMCODE  
+    inner join masitemcategories mc on mc.CategoryID=mia.CategoryID
+    where A.itemid= :itemId
+    group by WAREHOUSENAME,A.itemcode,A.itemid
+    having sum(nvl(A.ReadyForIssue,0)) >0 or  sum(nvl(A.Pending,0)) >0 
+  `;
+  const stockQuery = isMC
+    ? whReadyQcQueryMC
+    : `Select NVL(cgmscl.getStockWH1(:itemId, :whId), '0-0') as WHStock from dual`;
+  const estDateQuery = `Select cgmscl.getQCPassDate(:itemId, :whId) as EstDate from dual`;
+
+  const [stockRes, estDateRes] = await Promise.all([
+    execSafe(stockQuery, { itemId, whId }),
+    execSafe(estDateQuery, { itemId, whId }),
+  ]);
+
+  let readyStock = 0, qcStock = 0;
+  if (stockRes.rows.length > 0) {
+    if (isMC) {
+      readyStock = parseInt(stockRes.rows[0].READYFORISSUE || 0) * unitCount;
+      qcStock = parseInt(stockRes.rows[0].PENDING || 0) * unitCount;
+    } else {
+      const data = String(stockRes.rows[0].WHSTOCK || '0-0').split('-');
+      readyStock = parseInt(data[0] || 0) * unitCount;
+      qcStock = parseInt(data[1] || 0) * unitCount;
     }
+  }
+
+  const estDate = estDateRes.rows.length > 0 ? estDateRes.rows[0].ESTDATE : null;
+  const facStock = facStockRes.rows.length > 0 ? facStockRes.rows[0].FACSTOCK : 0;
+
+  let balAiQty = 0, aiQty = 0, whIssueQty = 0, nocQty = 0, tranIssueQty = 0, tranQtyRecv = 0;
+  if (aiRes.rows.length > 0) {
+    const aRow = aiRes.rows[0];
+    if (isMC) {
+      balAiQty = aRow.BALAIQTY;
+      aiQty = aRow.AIQTY;
+      whIssueQty = aRow.WHISSUEQTY;
+      nocQty = aRow.NOCQTY;
+    } else {
+      balAiQty = Number(aRow.BALINDENTQTY) || 0;
+      aiQty = Number(aRow.INDENTQTY) || 0;
+      whIssueQty = Number(aRow.ISSUEQTY) || 0;
+      nocQty = Number(aRow.NOCQTY) || 0;
+      tranIssueQty = Number(aRow.TRANISSUEQTY) || 0;
+      tranQtyRecv = Number(aRow.TRANQTYRECV) || 0;
+    }
+  }
+
+  let otherWhStock = 0;
+  if (otherWhRes.rows.length > 0) {
+    otherWhStock = isMC
+      ? parseInt(otherWhRes.rows[0].STK || 0) * unitCount
+      : (Number(otherWhRes.rows[0].STK) || 0);
   }
 
   return {

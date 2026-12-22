@@ -8,17 +8,28 @@ let pool = null;
 let poolPromise = null;
 let poolMonitorInterval = null;
 
-const DB_POOL_MIN = parseInt(process.env.DB_POOL_MIN, 10) || 1;
-const DB_POOL_MAX = parseInt(process.env.DB_POOL_MAX, 10) || 15;
-const DB_POOL_INCREMENT = parseInt(process.env.DB_POOL_INCREMENT, 10) || 1;
-const DB_POOL_TIMEOUT = parseInt(process.env.DB_POOL_TIMEOUT_SECONDS, 10) || 300;
-const DB_QUEUE_TIMEOUT_MS = parseInt(process.env.DB_QUEUE_TIMEOUT_MS, 10) || 30000;
-const DB_POOL_PING_INTERVAL = parseInt(process.env.DB_POOL_PING_INTERVAL, 10) || 60;
-const DB_CONNECT_TIMEOUT = parseInt(process.env.DB_CONNECT_TIMEOUT_SECONDS, 10) || 15;
-const DB_TRANSPORT_CONNECT_TIMEOUT = parseInt(process.env.DB_TRANSPORT_CONNECT_TIMEOUT_SECONDS, 10) || 10;
-const DB_EXPIRE_TIME = parseInt(process.env.DB_EXPIRE_TIME_MINUTES, 10) || 2;
-const DB_CALL_TIMEOUT_MS = parseInt(process.env.DB_CALL_TIMEOUT_MS, 10) || 60000;
-const DB_POOL_MONITOR_INTERVAL_MS = parseInt(process.env.DB_POOL_MONITOR_INTERVAL_MS, 10) || 60000;
+function readIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const parsed = parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+const DB_POOL_MIN = readIntEnv('DB_POOL_MIN', 20);
+const DB_POOL_MAX = readIntEnv('DB_POOL_MAX', 30);
+const DB_POOL_INCREMENT = readIntEnv('DB_POOL_INCREMENT', 5);
+const DB_POOL_TIMEOUT = readIntEnv('DB_POOL_TIMEOUT_SECONDS', 300);
+const DB_QUEUE_TIMEOUT_MS = readIntEnv('DB_QUEUE_TIMEOUT_MS', 30000);
+const DB_POOL_PING_INTERVAL = readIntEnv('DB_POOL_PING_INTERVAL', 60);
+const DB_CONNECT_TIMEOUT = readIntEnv('DB_CONNECT_TIMEOUT_SECONDS', 15);
+const DB_TRANSPORT_CONNECT_TIMEOUT = readIntEnv('DB_TRANSPORT_CONNECT_TIMEOUT_SECONDS', 10);
+const DB_EXPIRE_TIME = readIntEnv('DB_EXPIRE_TIME_MINUTES', 2);
+const DB_CALL_TIMEOUT_MS = readIntEnv('DB_CALL_TIMEOUT_MS', 60000);
+const DB_POOL_MONITOR_INTERVAL_MS = readIntEnv('DB_POOL_MONITOR_INTERVAL_MS', 60000);
+
+// Fetch larger batches per Oracle round-trip for dropdowns and large tables
+oracledb.fetchArraySize = readIntEnv('DB_FETCH_ARRAY_SIZE', 1000);
+oracledb.prefetchRows = readIntEnv('DB_PREFETCH_ROWS', 1000);
 
 function getWalletPath() {
   return process.env.WALLET_DIR
@@ -33,22 +44,50 @@ function getPoolStats() {
       connectionsOpen: 0,
       connectionsInUse: 0,
       poolMin: 0,
-      poolMax: 0
+      poolMax: 0,
+      poolIncrement: 0,
+      poolTimeout: 0,
+      queueTimeout: 0,
+      poolPingInterval: 0,
+      utilizationPct: 0,
+      requestsQueued: 0
     };
   }
+
+  let requestsQueued = 0;
+  if (typeof pool.getStatistics === 'function') {
+    try {
+      const s = pool.getStatistics();
+      if (s && typeof s.requestsEnqueued === 'number' && typeof s.requestsDequeued === 'number') {
+        requestsQueued = Math.max(0, s.requestsEnqueued - s.requestsDequeued);
+      }
+    } catch (_) {
+      // Ignore if statistics are disabled
+    }
+  }
+
+  const utilizationPct = pool.poolMax > 0
+    ? Math.round((pool.connectionsInUse / pool.poolMax) * 100)
+    : 0;
 
   return {
     status: 'open',
     connectionsOpen: pool.connectionsOpen,
     connectionsInUse: pool.connectionsInUse,
     poolMin: pool.poolMin,
-    poolMax: pool.poolMax
+    poolMax: pool.poolMax,
+    poolIncrement: pool.poolIncrement,
+    poolTimeout: pool.poolTimeout,
+    queueTimeout: pool.queueTimeout,
+    poolPingInterval: pool.poolPingInterval,
+    utilizationPct,
+    requestsQueued
   };
 }
 
 function logPoolStats(context = 'monitor', level = 'info') {
   const stats = getPoolStats();
-  const msg = `Oracle Pool [${context}] status=${stats.status} connectionsOpen=${stats.connectionsOpen} connectionsInUse=${stats.connectionsInUse} poolMin=${stats.poolMin} poolMax=${stats.poolMax}`;
+  const msg = `Oracle Pool [${context}] status=${stats.status} connectionsOpen=${stats.connectionsOpen} connectionsInUse=${stats.connectionsInUse} utilization=${stats.utilizationPct}% requestsQueued=${stats.requestsQueued} poolMin=${stats.poolMin} poolMax=${stats.poolMax} poolIncrement=${stats.poolIncrement} poolTimeout=${stats.poolTimeout}s queueTimeout=${stats.queueTimeout}ms pingInterval=${stats.poolPingInterval}s`;
   if (level === 'error') {
     logger.error(msg);
   } else if (level === 'warn') {
@@ -96,13 +135,36 @@ async function getPool() {
   }
 
   poolPromise = (async () => {
-    // Reuse existing default pool from node-oracledb cache if already created
+    // Reuse existing default pool from node-oracledb cache only if its config matches current settings
     try {
       const existing = oracledb.getPool();
       if (existing && existing.status === oracledb.POOL_STATUS_OPEN) {
-        pool = existing;
-        startPoolMonitor();
-        return pool;
+        const hasConfigProps =
+          existing.poolIncrement !== undefined &&
+          existing.poolTimeout !== undefined &&
+          existing.queueTimeout !== undefined &&
+          existing.poolPingInterval !== undefined;
+        const configMatches =
+          !hasConfigProps ||
+          (existing.poolMin === DB_POOL_MIN &&
+            existing.poolMax === DB_POOL_MAX &&
+            existing.poolIncrement === DB_POOL_INCREMENT &&
+            existing.poolTimeout === DB_POOL_TIMEOUT &&
+            existing.queueTimeout === DB_QUEUE_TIMEOUT_MS &&
+            existing.poolPingInterval === DB_POOL_PING_INTERVAL);
+
+        if (configMatches) {
+          pool = existing;
+          startPoolMonitor();
+          return pool;
+        }
+
+        logger.warn(
+          `Existing Oracle pool configuration mismatch (min=${existing.poolMin}/${DB_POOL_MIN}, max=${existing.poolMax}/${DB_POOL_MAX}); closing outdated pool before reinitializing.`
+        );
+        if (typeof existing.close === 'function') {
+          await existing.close(10);
+        }
       }
     } catch (_) {
       // No default pool exists yet; create one below
@@ -126,10 +188,12 @@ async function getPool() {
       connectTimeout: DB_CONNECT_TIMEOUT,
       transportConnectTimeout: DB_TRANSPORT_CONNECT_TIMEOUT,
       expireTime: DB_EXPIRE_TIME,
-      enableStatistics: false
+      enableStatistics: true
     });
 
-    logger.info('Oracle Database connection pool initialized successfully');
+    logger.info(
+      `Oracle Database connection pool initialized successfully (fetchArraySize=${oracledb.fetchArraySize}, prefetchRows=${oracledb.prefetchRows}, callTimeout=${DB_CALL_TIMEOUT_MS}ms, connectTimeout=${DB_CONNECT_TIMEOUT}s, transportConnectTimeout=${DB_TRANSPORT_CONNECT_TIMEOUT}s, expireTime=${DB_EXPIRE_TIME}m)`
+    );
     logPoolStats('init', 'info');
     startPoolMonitor();
     return pool;
