@@ -88,9 +88,9 @@ exports.generateIssueNo = async (req, res) => {
         const d = String(todayDate.getDate()).padStart(2, '0');
         const m = String(todayDate.getMonth() + 1).padStart(2, '0');
         const y = todayDate.getFullYear();
-        const mToday = `TO_DATE('${d}/${m}/${y}', 'DD/MM/YYYY')`;
-        const accYearQuery = `SELECT SHAccYear FROM masAccYearSettings WHERE ${mToday} BETWEEN StartDate AND EndDate`;
-        const accYearResult = await db.execute(accYearQuery, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+        const todayStr = `${d}/${m}/${y}`;
+        const accYearQuery = `SELECT SHAccYear FROM masAccYearSettings WHERE TO_DATE(:todayStr, 'DD/MM/YYYY') BETWEEN StartDate AND EndDate`;
+        const accYearResult = await db.execute(accYearQuery, { todayStr }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
         
         if (!accYearResult.rows || accYearResult.rows.length === 0) {
             return res.status(400).json({ error: "Financial year not found for current date" });

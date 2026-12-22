@@ -971,8 +971,10 @@ async function getReagentItems(req, res) {
     }
 
     let whereClause = '';
+    const binds = { indentId: String(indentId), facilityId, accYrSetId: accYrSetId || 547 };
     if (pmachineId && pmachineId !== '0') {
-      whereClause += ` and eqp.PMACHINEID = '${pmachineId}' `;
+      whereClause += ` and eqp.PMACHINEID = :pmachineId `;
+      binds.pmachineId = String(pmachineId);
     }
 
     const query = `
@@ -997,7 +999,7 @@ async function getReagentItems(req, res) {
 
     let rows = [];
     try {
-      const result = await db.execute(query, { indentId: String(indentId), facilityId, accYrSetId: accYrSetId || 547 }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+      const result = await db.execute(query, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
       rows = (result.rows || []).map(r => ({
         AIEQPID: r.AIEQPID || r.aieqpid,
         ANUALINDENTID: r.ANUALINDENTID || r.anualindentid,

@@ -19,12 +19,6 @@ async function getNocList(facilityId, accYrSetId, status) {
     const dbStatus = statusMap[status] || status;
     statusClause = `AND a.Status = :status`;
     binds.status = dbStatus;
-
-    // Show all incomplete NOCs regardless of selected year so user can find and delete them
-    if (dbStatus === 'I') {
-      yearClause = '';
-      delete binds.accYrSetId;
-    }
   }
 
   const query = `
@@ -58,8 +52,9 @@ async function getNocList(facilityId, accYrSetId, status) {
 }
 
 /**
- * Get incomplete NOC entry for the facility.
- * Mirrors GetIncomplete() from CgmsclNocMainDHS.aspx.cs
+ * Get incomplete NOC entry for the facility in the current financial year.
+ * Only current-year pending indents are returned so previous-year incomplete
+ * indents do not block or auto-open when creating a new indent.
  */
 async function getIncompleteNoc(facilityId) {
   const query = `
@@ -68,6 +63,14 @@ async function getIncompleteNoc(facilityId) {
     WHERE STATUS = 'I'
       AND FACILITYID = :facilityId
       AND INDENTTYPE IS NULL
+      AND ACCYRSETID = (
+        SELECT ACCYRSETID FROM (
+          SELECT ACCYRSETID,
+                 CASE WHEN SYSDATE BETWEEN STARTDATE AND ENDDATE THEN 0 ELSE 1 END AS PRIORITY
+          FROM MASACCYEARSETTINGS
+          ORDER BY PRIORITY ASC, STARTDATE DESC
+        ) WHERE ROWNUM = 1
+      )
     ORDER BY NOCID DESC
   `;
   const result = await db.execute(query, { facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });

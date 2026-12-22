@@ -132,8 +132,10 @@ async function getReagentUploadForwardList(facilityId, finYearId, status) {
     const fyId = Number(finYearId) || 547;
 
     let statusClause = '';
+    const binds = { fyId, facId };
     if (status && status !== 'All') {
-      statusClause = `and a.Status = '${status}'`;
+      statusClause = `and a.Status = :status`;
+      binds.status = String(status);
     }
 
     const query = `
@@ -163,7 +165,7 @@ async function getReagentUploadForwardList(facilityId, finYearId, status) {
       order by a.indentdate desc
     `;
 
-    const result = await db.execute(query, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(query, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     const list = (result.rows || []).map((r, idx) => ({
       slNo: idx + 1,
       dispatchNo: r.DISPATCHNO || r.dispatchno || '-',

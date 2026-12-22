@@ -9,13 +9,14 @@ async function getStockRegister(facilityId, itemId, fromDate) {
     const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
     const formattedFromDate = `${String(dateObj.getDate()).padStart(2, '0')}-${months[dateObj.getMonth()]}-${dateObj.getFullYear()}`;
 
-    // Using exactly the provided query with template literals for the variables
+    const numFacilityId = Number(facilityId);
+    const numItemId = Number(itemId);
     const query = `
 select
  dt,Type1,Type,TranDate,QTY,TranType,Place,TRANNO,receiptitemid
  from 
  (
-    select  sysdate AS dt ,0 as Type1,'OP' as Type,to_char('${formattedFromDate}') as  TranDate,sum((case when b.qastatus = '1' then (nvl(b.absrqty,0) - nvl(iq.issueqty,0)) end)) QTY,'OP' as TranType,'Opening Stock' as Place,'Opening Balance' TRANNO,0 as receiptitemid
+    select  sysdate AS dt ,0 as Type1,'OP' as Type,:formattedFromDate as  TranDate,sum((case when b.qastatus = '1' then (nvl(b.absrqty,0) - nvl(iq.issueqty,0)) end)) QTY,'OP' as TranType,'Opening Stock' as Place,'Opening Balance' TRANNO,0 as receiptitemid
    from tbfacilityreceiptbatches b
    inner join tbfacilityreceiptitems i on b.facreceiptitemid=i.facreceiptitemid
    inner join tbfacilityreceipts t on t.facreceiptid= i.facreceiptid
@@ -26,12 +27,12 @@ select
        from tbfacilityissues fs
      inner join tbfacilityissueitems fsi on fsi.issueid=fs.issueid
      inner join tbfacilityoutwards ftbo on ftbo.issueitemid= fsi.issueitemid
-     where fs.status = 'C'  and fs.facilityid=${facilityId}  and fs.issuedate<'${formattedFromDate}'
-     and fsi.itemid=${itemId}
+     where fs.status = 'C'  and fs.facilityid = :facilityId  and fs.issuedate < TO_DATE(:formattedFromDate, 'DD-MON-YYYY')
+     and fsi.itemid = :itemId
      group by fsi.itemid, fs.facilityid, ftbo.inwno
    ) iq on b.inwno = Iq.inwno and iq.itemid=i.itemid and iq.facilityid=t.facilityid
    Where  T.Status = 'C'  And(b.Whissueblock = 0 or b.Whissueblock is null) and b.expdate>sysdate
-  and t.facilityid= ${facilityId} and i.itemid=${itemId} and t.FACRECEIPTDATE<'${formattedFromDate}'
+  and t.facilityid = :facilityId and i.itemid = :itemId and t.FACRECEIPTDATE < TO_DATE(:formattedFromDate, 'DD-MON-YYYY')
   having (sum((case when b.qastatus = '1' then (nvl(b.absrqty,0) - nvl(iq.issueqty,0)) end)))>0
  union all
  
@@ -41,8 +42,8 @@ left outer join  masfacilitywards wr on wr.wardid=fs.wardid
 left outer join masfacilities f2 on f2.facilityid=fs.tofacilityid
  inner join tbfacilityissueitems fsi on fsi.issueid=fs.issueid
  inner join tbfacilityoutwards ftbo on ftbo.issueitemid= fsi.issueitemid
- where fs.status = 'C'  and fs.facilityid=${facilityId} and fsi.itemid=${itemId}
- and fs.issuedate>='${formattedFromDate}'
+ where fs.status = 'C'  and fs.facilityid = :facilityId and fsi.itemid = :itemId
+ and fs.issuedate >= TO_DATE(:formattedFromDate, 'DD-MON-YYYY')
  group by fs.issuedate,fs.issuetype,wr.wardname,f2.facilityname,fs.ISSUENO
  
  union all   
@@ -56,14 +57,18 @@ left outer join masfacilities f2 on f2.facilityid=fs.tofacilityid
    left outer join maswarehouses w on w.warehouseid=t.warehouseid
 left outer join masfacilities f2 on f2.facilityid=t.TOFACILITYID
      Where  T.Status = 'C'  And(b.Whissueblock = 0 or b.Whissueblock is null) and b.expdate>sysdate
-   and t.facilityid= ${facilityId} and i.itemid=${itemId} and t.FACRECEIPTDATE>='${formattedFromDate}' 
+   and t.facilityid = :facilityId and i.itemid = :itemId and t.FACRECEIPTDATE >= TO_DATE(:formattedFromDate, 'DD-MON-YYYY') 
  group by t.FACRECEIPTDATE,t.FACRECEIPTTYPE,w.warehousename,f2.facilityname,t.FACRECEIPTNO,i.facreceiptitemid ,t.status
 
  ) ab
 order by dt,Type1
     `;
 
-    const result = await db.execute(query, [], { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(
+      query,
+      { facilityId: numFacilityId, itemId: numItemId, formattedFromDate },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
     return result.rows;
 
   } catch (error) {

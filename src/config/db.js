@@ -26,6 +26,8 @@ const DB_TRANSPORT_CONNECT_TIMEOUT = readIntEnv('DB_TRANSPORT_CONNECT_TIMEOUT_SE
 const DB_EXPIRE_TIME = readIntEnv('DB_EXPIRE_TIME_MINUTES', 2);
 const DB_CALL_TIMEOUT_MS = readIntEnv('DB_CALL_TIMEOUT_MS', 60000);
 const DB_POOL_MONITOR_INTERVAL_MS = readIntEnv('DB_POOL_MONITOR_INTERVAL_MS', 60000);
+const DB_HIGH_LOAD_LOG_THROTTLE_MS = readIntEnv('DB_HIGH_LOAD_LOG_THROTTLE_MS', 5000);
+let lastHighLoadWarnAt = 0;
 
 // Fetch larger batches per Oracle round-trip for dropdowns and large tables
 oracledb.fetchArraySize = readIntEnv('DB_FETCH_ARRAY_SIZE', 1000);
@@ -55,11 +57,19 @@ function getPoolStats() {
   }
 
   let requestsQueued = 0;
+  let requestTimeouts = 0;
   if (typeof pool.getStatistics === 'function') {
     try {
       const s = pool.getStatistics();
-      if (s && typeof s.requestsEnqueued === 'number' && typeof s.requestsDequeued === 'number') {
-        requestsQueued = Math.max(0, s.requestsEnqueued - s.requestsDequeued);
+      if (s) {
+        if (typeof s.currentQueueLength === 'number') {
+          requestsQueued = s.currentQueueLength;
+        } else if (typeof s.requestsEnqueued === 'number' && typeof s.requestsDequeued === 'number') {
+          requestsQueued = Math.max(0, s.requestsEnqueued - s.requestsDequeued - (s.requestTimeouts || 0));
+        }
+        if (typeof s.requestTimeouts === 'number') {
+          requestTimeouts = s.requestTimeouts;
+        }
       }
     } catch (_) {
       // Ignore if statistics are disabled
@@ -81,13 +91,14 @@ function getPoolStats() {
     queueTimeout: pool.queueTimeout,
     poolPingInterval: pool.poolPingInterval,
     utilizationPct,
-    requestsQueued
+    requestsQueued,
+    requestTimeouts
   };
 }
 
 function logPoolStats(context = 'monitor', level = 'info') {
   const stats = getPoolStats();
-  const msg = `Oracle Pool [${context}] status=${stats.status} connectionsOpen=${stats.connectionsOpen} connectionsInUse=${stats.connectionsInUse} utilization=${stats.utilizationPct}% requestsQueued=${stats.requestsQueued} poolMin=${stats.poolMin} poolMax=${stats.poolMax} poolIncrement=${stats.poolIncrement} poolTimeout=${stats.poolTimeout}s queueTimeout=${stats.queueTimeout}ms pingInterval=${stats.poolPingInterval}s`;
+  const msg = `Oracle Pool [${context}] status=${stats.status} connectionsOpen=${stats.connectionsOpen} connectionsInUse=${stats.connectionsInUse} utilization=${stats.utilizationPct}% requestsQueued=${stats.requestsQueued} requestTimeouts=${stats.requestTimeouts ?? 0} poolMin=${stats.poolMin} poolMax=${stats.poolMax} poolIncrement=${stats.poolIncrement} poolTimeout=${stats.poolTimeout}s queueTimeout=${stats.queueTimeout}ms pingInterval=${stats.poolPingInterval}s`;
   if (level === 'error') {
     logger.error(msg);
   } else if (level === 'warn') {
@@ -96,6 +107,14 @@ function logPoolStats(context = 'monitor', level = 'info') {
     logger.info(msg);
   }
   return stats;
+}
+
+function maybeLogHighLoad(p, context) {
+  if (p.connectionsInUse < Math.ceil(p.poolMax * 0.8)) return;
+  const now = Date.now();
+  if (now - lastHighLoadWarnAt < DB_HIGH_LOAD_LOG_THROTTLE_MS) return;
+  lastHighLoadWarnAt = now;
+  logPoolStats(context, 'warn');
 }
 
 function startPoolMonitor() {
@@ -300,9 +319,7 @@ async function execute(sql, binds = [], opts = {}) {
     let shouldDrop = false;
     try {
       const p = await getPool();
-      if (p.connectionsInUse >= Math.ceil(p.poolMax * 0.8)) {
-        logPoolStats('before-execute-high-load', 'warn');
-      }
+      maybeLogHighLoad(p, 'before-execute-high-load');
       connection = await p.getConnection();
       connection.callTimeout = Number.isInteger(opts.callTimeout) && opts.callTimeout >= 0
         ? opts.callTimeout
@@ -352,9 +369,7 @@ async function execute(sql, binds = [], opts = {}) {
 
 async function getConnection() {
   const p = await getPool();
-  if (p.connectionsInUse >= Math.ceil(p.poolMax * 0.8)) {
-    logPoolStats('getConnection-high-load', 'warn');
-  }
+  maybeLogHighLoad(p, 'getConnection-high-load');
   const conn = await p.getConnection();
   conn.callTimeout = DB_CALL_TIMEOUT_MS;
 

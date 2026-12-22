@@ -55,17 +55,21 @@ async function getIndentSummary(facilityId, itemId) {
         select itemid, f.districtid, sum(nvl(cmhodistqty,0)) cmhodistqty 
         from anualindent a 
         inner join masfacilities f on f.facilityid=a.facilityid
-        where f.isactive=1 and a.accyrsetid=547 and f.districtid in (select distinct districtid from masfacilities where facilityid=${facilityId}) 
-        and itemid=${itemId}
+        where f.isactive=1 and a.accyrsetid=547 and f.districtid in (select distinct districtid from masfacilities where facilityid = :facilityId) 
+        and itemid = :itemId
         group by itemid, f.districtid
       ) x on x.itemid= r.itemid and x.districtid=r.districtid
       inner join masitems m on m.itemid=r.itemid
       left outer join masedl e on e.edlcat=m.edlcat
-      where r.dhsaprqty>0 and r.accyrsetid=547 and r.facilityid=${facilityId} and r.itemid=${itemId}
+      where r.dhsaprqty>0 and r.accyrsetid=547 and r.facilityid = :facilityId and r.itemid = :itemId
       group by r.districtid, cmhodistqty, e.edl, r.itemid, r.itemcode
     `;
 
-    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(
+      query,
+      { facilityId: Number(facilityId), itemId: Number(itemId) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
     return result.rows;
   } catch (error) {
     console.error('Error fetching indent summary:', error);
@@ -85,15 +89,19 @@ async function getFacilityDistributions(facilityId, itemId) {
       (
         select a.facilityid, a.indentid, sum(nvl(cmhodistqty,0)) cmhodistqty, sum(nvl(FACILITYINDENTQTY,0)) FACILITYINDENTQTY 
         from anualindent a 
-        where a.accyrsetid=547 and itemid=${itemId}
+        where a.accyrsetid=547 and itemid = :itemId
         group by a.facilityid, a.indentid
       ) a on a.facilityid=f.facilityid
-      where f.isactive=1 and f.districtid in (select distinct districtid from masfacilities where facilityid=${facilityId}) 
+      where f.isactive=1 and f.districtid in (select distinct districtid from masfacilities where facilityid = :facilityId) 
       and f.facilitytypeid not in (367,378,377,364,368,369)
       order by f.facilityname
     `;
 
-    const result = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(
+      query,
+      { facilityId: Number(facilityId), itemId: Number(itemId) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
     return result.rows;
   } catch (error) {
     console.error('Error fetching distributions:', error);
