@@ -71,7 +71,8 @@ async function generateNocNumber(req, res) {
   try {
     const facilityId = req.body.facilityId || req.user.facilityId;
     const nocNumber = await monthlyIndentModel.generateNocNumber(facilityId);
-    res.json({ nocNumber });
+    const autoNccode = monthlyIndentModel.extractAutoNcCode(nocNumber);
+    res.json({ nocNumber, autoNccode });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -100,7 +101,7 @@ async function getNocById(req, res) {
 async function createNoc(req, res) {
   try {
     const facilityId = req.user.facilityId;
-    const { accYrSetId, nocNumber, nocDate, programId } = req.body;
+    const { accYrSetId, nocNumber, nocDate, programId, autoNccode, AUTO_NCCODE } = req.body;
     if (!accYrSetId || !nocNumber || !nocDate || !programId) {
       return res.status(400).json({ error: 'Missing required fields' });
     }
@@ -121,7 +122,8 @@ async function createNoc(req, res) {
       accYrSetId,
       nocNumber,
       nocDate,
-      programId
+      programId,
+      autoNccode: autoNccode ?? AUTO_NCCODE
     });
     res.status(201).json({ message: 'Created successfully', nocId, nocNumber });
   } catch (error) {

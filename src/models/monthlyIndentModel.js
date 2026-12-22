@@ -160,15 +160,30 @@ async function getItemTypes() {
 }
 
 /**
+ * Extract numeric sequence from a generated NOC number (e.g. "23303/NC00030/18-19" -> 30).
+ */
+function extractAutoNcCode(nocNumber) {
+  if (!nocNumber) return null;
+  const match = String(nocNumber).match(/\/NC(\d+)/i);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+/**
  * Create a new NOC header record.
  */
-async function createNocHeader({ facilityId, accYrSetId, nocNumber, nocDate, programId }) {
+async function createNocHeader({ facilityId, accYrSetId, nocNumber, nocDate, programId, autoNccode }) {
+  const parsedSeq =
+    autoNccode !== undefined && autoNccode !== null && autoNccode !== ''
+      ? Number(autoNccode)
+      : extractAutoNcCode(nocNumber);
+  const resolvedAutoNcCode = Number.isFinite(parsedSeq) ? parsedSeq : null;
+
   const query = `
     INSERT INTO MASCGMSCNOC
-      (FACILITYID, ACCYRSETID, NOCNUMBER, NOCDATE, STATUS, INDENTTYPE, PROGRAMID)
+      (FACILITYID, ACCYRSETID, NOCNUMBER, NOCDATE, STATUS, INDENTTYPE, PROGRAMID, AUTO_NCCODE)
     VALUES
       (:facilityId, :accYrSetId, :nocNumber,
-       TO_DATE(:nocDate, 'dd-mm-yyyy'), 'I', NULL, :programId)
+       TO_DATE(:nocDate, 'dd-mm-yyyy'), 'I', NULL, :programId, :autoNccode)
     RETURNING NOCID INTO :nocId
   `;
   const binds = {
@@ -177,6 +192,7 @@ async function createNocHeader({ facilityId, accYrSetId, nocNumber, nocDate, pro
     nocNumber,
     nocDate,
     programId: programId || null,
+    autoNccode: resolvedAutoNcCode,
     nocId: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER }
   };
   const result = await db.execute(query, binds, { autoCommit: true });
@@ -225,12 +241,6 @@ async function deleteNoc(nocId) {
  * Mirrors btnComplete_Click from CgmsclNocDHS.aspx.cs
  */
 async function completeNoc(nocId) {
-  const appCheck = `SELECT SR FROM MASCGMSCNOCITEMS WHERE NVL(APPROVEDQTY, 0) > 0 AND NOCID = :nocId`;
-  const appRes = await db.execute(appCheck, { nocId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-  if (appRes.rows && appRes.rows.length > 0) {
-    throw new Error("Automatic NOC Process has been blocked, You may Contact/Letter to Central Store DHS with the Requirement");
-  }
-
   const countCheck = `SELECT COUNT(*) AS CNT FROM MASCGMSCNOCITEMS WHERE NOCID = :nocId`;
   const countRes = await db.execute(countCheck, { nocId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
   if (!countRes.rows || countRes.rows[0].CNT === 0) {
@@ -655,8 +665,42 @@ async function isItemExist(nocId, itemId) {
 }
 
 /**
+ * Compute booked vs. NOC-approval quantities and status flags.
+ * For DHS facilities (!isMC), warehouse stock does not block or split the indent.
+ */
+function computeNocItemAllocation(absQty, whStock, isMC = false) {
+  const safeWhStock = Math.max(0, Number(whStock) || 0);
+  if (!isMC) {
+    return {
+      bookedQty: absQty,
+      approvedQty: 0,
+      cgmsclRemarks: 'Indent Placed',
+      status: 'N',
+      bookedFlag: 'B',
+    };
+  }
+
+  if (safeWhStock >= absQty) {
+    return {
+      bookedQty: absQty,
+      approvedQty: 0,
+      cgmsclRemarks: 'Fully Booked',
+      status: 'I',
+      bookedFlag: null,
+    };
+  }
+  return {
+    bookedQty: safeWhStock,
+    approvedQty: absQty - safeWhStock,
+    cgmsclRemarks: 'Noc Pending For Approval',
+    status: 'I',
+    bookedFlag: null,
+  };
+}
+
+/**
  * Save an item into MASCGMSCNOCITEMS.
- * Exactly implements the business rules, validations, and storage from CgmsclNocDHS.aspx.cs (RowUpdating).
+ * Implements business rules, validations, and storage for monthly indent / NOC items.
  */
 async function saveNocItem({
   nocId, facilityId, itemId, requestedqty, stockInHand, itemRemarks,
@@ -695,38 +739,13 @@ async function saveNocItem({
   const mBalIndentqty = Number(stock.balAiQty) || 0;
   const mEstimatedDate = stock.estDate || null;
 
-  const a = mAbsQty;
-  const b = mWHstock;
-
-  let mcgmsclRemarks = "";
-  let mStatus = "I";
-  let mApprovedQty = 0;
-  let mBookedQty = 0;
-  let mBookedFlag = "null";
-
-  if (!isMC) {
-    // Exact DHS Rule from CgmsclNocDHS.aspx.cs line 465:
-    if (mWHstock === 0 || a > b) {
-      throw new Error("Automatic NOC Process has been blocked, You may Contact/Letter to Central Store DHS with the Requirement.");
-    }
-
-    // Complete stock available in WH (Convert.ToInt32(mWHstock) > 0 && Convert.ToInt32(mWHstock) >= a):
-    mcgmsclRemarks = "Indent Placed";
-    mStatus = "N";
-    mApprovedQty = 0;
-    mBookedQty = mAbsQty;
-    mBookedFlag = "B";
-  } else {
-    // MC logic
-    if (mWHstock >= mAbsQty) {
-      mBookedQty = mAbsQty;
-      mcgmsclRemarks = "Fully Booked";
-    } else {
-      mBookedQty = mWHstock;
-      mApprovedQty = mAbsQty - mWHstock;
-      mcgmsclRemarks = "Noc Pending For Approval";
-    }
-  }
+  const {
+    bookedQty: mBookedQty,
+    approvedQty: mApprovedQty,
+    cgmsclRemarks: mcgmsclRemarks,
+    status: mStatus,
+    bookedFlag: mBookedFlag,
+  } = computeNocItemAllocation(mAbsQty, mWHstock, isMC);
 
   // Convert quantities to PACKS for storage in MASCGMSCNOCITEMS
   const aqty = Math.floor(mAbsQty / unitCount);
@@ -736,10 +755,6 @@ async function saveNocItem({
   const appqty = Math.floor(mApprovedQty / unitCount);
 
   if (appqty > 0) {
-    const hasCancel = await checkNocCancel(facilityId);
-    if (hasCancel) {
-      throw new Error("NOC can't be Generated.(Suggestion :Please Cancel Previous NOC Or Generate Local PO On Previous NOC.)");
-    }
     const isActive = await checkItemIsActive(facilityId, itemId);
     if (!isActive) {
       throw new Error("This Drug is not in Your Annual Indent then NOC can not be Generated");
@@ -785,7 +800,7 @@ async function saveNocItem({
     status: mStatus,
     approvedQty: appqty,
     bookedQty: bqty,
-    bookedFlag: mBookedFlag === 'null' ? null : mBookedFlag,
+    bookedFlag: mBookedFlag,
     stockInHand: mStockInhand,
     nocItemId: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER }
   };
@@ -816,29 +831,33 @@ async function updateNocItem({ nocItemId, requestedqty, stockInHand, itemRemarks
 
   // WHSTOCK in DB is in packs, convert to Nos:
   const mWHstock = (Number(row.WHSTOCK) || 0) * unitCount;
-  const a = mAbsQty;
-  const b = mWHstock;
-
-  if (mWHstock === 0 || a > b) {
-    throw new Error("Automatic NOC Process has been blocked, You may Contact/Letter to Central Store DHS with the Requirement.");
-  }
+  const {
+    bookedQty: mBookedQty,
+    approvedQty: mApprovedQty,
+    cgmsclRemarks,
+    status,
+    bookedFlag,
+  } = computeNocItemAllocation(mAbsQty, mWHstock, false);
 
   const aqty = Math.floor(mAbsQty / unitCount);
   const whstockPacks = Number(row.WHSTOCK) || 0;
   const qcqty = Number(row.WHSTOCKQCPENDING) || 0;
-  const bqty = aqty;
-  const appqty = 0;
+  const bqty = Math.floor(mBookedQty / unitCount);
+  const appqty = Math.floor(mApprovedQty / unitCount);
   const mStockInhand = stockInHand !== undefined ? Number(stockInHand) : 0;
 
   const query = `
     UPDATE MASCGMSCNOCITEMS SET
-      REQUESTEDQTY  = :aqty,
-      WHSTOCK       = :whstockPacks,
-      ITEMREMARKS   = :itemRemarks,
+      REQUESTEDQTY     = :aqty,
+      WHSTOCK          = :whstockPacks,
+      ITEMREMARKS      = :itemRemarks,
       WHSTOCKQCPENDING = :qcqty,
-      BOOKEDQTY     = :bqty,
-      APPROVEDQTY   = :appqty,
-      STOCKINHAND   = :stockInHand
+      BOOKEDQTY        = :bqty,
+      APPROVEDQTY      = :appqty,
+      CGMSCLREMARKS    = :cgmsclRemarks,
+      STATUS           = :status,
+      BOOKEDFLAG       = :bookedFlag,
+      STOCKINHAND      = :stockInHand
     WHERE SR = :nocItemId
   `;
   await db.execute(
@@ -850,7 +869,10 @@ async function updateNocItem({ nocItemId, requestedqty, stockInHand, itemRemarks
       itemRemarks: itemRemarks === 'null' ? null : (itemRemarks || null),
       qcqty,
       bqty, 
-      appqty, 
+      appqty,
+      cgmsclRemarks,
+      status,
+      bookedFlag,
       stockInHand: mStockInhand
     },
     { autoCommit: true }
@@ -2002,6 +2024,7 @@ module.exports = {
   getNocList,
   getIncompleteNoc,
   generateNocNumber,
+  extractAutoNcCode,
   createNocHeader,
   updateNocHeader,
   deleteNoc,
