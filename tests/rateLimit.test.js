@@ -1,7 +1,7 @@
 const { test, describe } = require('node:test');
 const assert = require('node:assert');
 const express = require('express');
-const { loginRateLimiter, otpRateLimiter, mfaRateLimiter } = require('../src/middleware/rateLimitMiddleware');
+const { loginRateLimiter, otpRateLimiter, mfaRateLimiter, normalizeClientIp, rateLimitKeyGenerator } = require('../src/middleware/rateLimitMiddleware');
 
 describe('Rate Limiter and Proxy IP Detection Tests', () => {
 
@@ -208,5 +208,52 @@ describe('Rate Limiter and Proxy IP Detection Tests', () => {
     assert.strictEqual(typeof otpRateLimiter, 'function');
     assert.strictEqual(typeof mfaRateLimiter, 'function');
     assert.strictEqual(typeof loginRateLimiter, 'function');
+  });
+
+  test('normalizeClientIp and rateLimitKeyGenerator strip ports from IIS ARR X-Forwarded-For IPv4/IPv6 without throwing ERR_ERL_INVALID_IP_ADDRESS', async () => {
+    assert.strictEqual(normalizeClientIp('117.198.11.163:52044'), '117.198.11.163');
+    assert.strictEqual(normalizeClientIp('::ffff:117.198.11.163:52044'), '::ffff:117.198.11.163');
+    assert.strictEqual(normalizeClientIp('[2001:db8::1]:52044'), '2001:db8::1');
+    assert.strictEqual(normalizeClientIp('2001:db8::1'), '2001:db8::1');
+
+    const keyV4Port = rateLimitKeyGenerator({ ip: '117.198.11.163:52044', socket: {} });
+    const keyV4Plain = rateLimitKeyGenerator({ ip: '117.198.11.163', socket: {} });
+    const keyMapped = rateLimitKeyGenerator({ ip: '::ffff:117.198.11.163:52044', socket: {} });
+    assert.strictEqual(keyV4Port, '117.198.11.163');
+    assert.strictEqual(keyV4Plain, '117.198.11.163');
+    assert.strictEqual(keyMapped, '117.198.11.163');
+
+    const keyV6A = rateLimitKeyGenerator({ ip: '[2001:db8:abcd:0012::1]:52044', socket: {} });
+    const keyV6B = rateLimitKeyGenerator({ ip: '2001:db8:abcd:0012::99', socket: {} });
+    assert.strictEqual(keyV6A, keyV6B, 'IPv6 clients in same /56 subnet share bucket cleanly');
+
+    // End-to-end HTTP test with IIS ARR X-Forwarded-For containing IP:port
+    const app = express();
+    app.set('trust proxy', 1);
+    app.post('/api/auth/login/port-test', loginRateLimiter, (req, res) => {
+      res.status(401).json({ success: false, message: 'Invalid credentials' });
+    });
+
+    const server = app.listen(0);
+    const port = server.address().port;
+    try {
+      const res1 = await fetch(`http://127.0.0.1:${port}/api/auth/login/port-test`, {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '117.198.11.163:52044' }
+      });
+      assert.strictEqual(res1.status, 401);
+      const rem1 = parseInt(res1.headers.get('ratelimit-remaining'), 10);
+
+      // Same client IP with different ephemeral port must hit the same rate-limit bucket
+      const res2 = await fetch(`http://127.0.0.1:${port}/api/auth/login/port-test`, {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '117.198.11.163:61001' }
+      });
+      assert.strictEqual(res2.status, 401);
+      const rem2 = parseInt(res2.headers.get('ratelimit-remaining'), 10);
+      assert.strictEqual(rem2, rem1 - 1, 'Same IP with different source port should share bucket');
+    } finally {
+      server.close();
+    }
   });
 });

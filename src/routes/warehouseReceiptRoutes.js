@@ -10,6 +10,7 @@ router.get('/receipts/:indentId', authenticate, warehouseReceiptController.getRe
 router.get('/fin-years', warehouseReceiptController.getFinancialYears);
 router.get('/view/:receiptId', authenticate, warehouseReceiptController.getReceiptDetails);
 router.post('/view/:receiptId/items', authenticate, warehouseReceiptController.saveReceiptItem);
+router.post('/view/:receiptId/items/bulk', authenticate, warehouseReceiptController.saveReceiptItemsBulk);
 router.get('/locations', authenticate, warehouseReceiptController.getStockLocations);
 router.get('/batches/:indentItemId', authenticate, warehouseReceiptController.getReceiptBatches);
 router.post('/view/:receiptId/batches', authenticate, warehouseReceiptController.addBatch);

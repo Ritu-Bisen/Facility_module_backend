@@ -199,6 +199,14 @@ async function checkNocIndent(req, res) {
 
 // ─── NOC Items ─────────────────────────────────────────────────────────────
 
+function isDmeRequest(req) {
+  const ftId = Number(req.user?.facilityTypeId ?? req.user?.facilitytypeid ?? 0);
+  if (ftId === 364 || ftId === 378) return true;
+  if (req.body?.isMC === true || req.body?.isMC === 'true') return true;
+  if (req.query?.isMC === 'true') return true;
+  return false;
+}
+
 /**
  * GET /api/monthly-indent/:nocId/items
  * Get all items for a NOC.
@@ -206,7 +214,7 @@ async function checkNocIndent(req, res) {
 async function getNocItems(req, res) {
   try {
     const nocId = req.params.nocId;
-    const isMC = req.query.isMC === 'true';
+    const isMC = isDmeRequest(req);
     const facilityId = req.user?.facilityId;
     const items = await monthlyIndentModel.getNocItems(nocId, facilityId, isMC);
     res.json(items || []);
@@ -238,13 +246,13 @@ async function getFmItems(req, res) {
 async function getItemStockDetails(req, res) {
   try {
     const { facilityId } = req.user;
-    const { itemId, isMC } = req.query;
+    const { itemId } = req.query;
 
     if (!facilityId || !itemId) {
       return res.status(400).json({ message: 'Facility ID and Item ID are required.' });
     }
 
-    const details = await monthlyIndentModel.getItemStockDetails(facilityId, itemId, isMC === 'true');
+    const details = await monthlyIndentModel.getItemStockDetails(facilityId, itemId, isDmeRequest(req));
     res.json(details);
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -260,25 +268,28 @@ async function saveNocItem(req, res) {
     const { nocId } = req.params;
     const facilityId = req.user.facilityId;
     const { 
-      itemId, requestedqty, stockInHand, itemRemarks, isMC, urgentNoc, urgentRemark
+      itemId, requestedqty, stockInHand, itemRemarks, urgentNoc, urgentRemark
     } = req.body;
     
     if (!itemId) {
       return res.status(400).json({ error: 'itemId is required' });
     }
 
-    const nocItemId = await monthlyIndentModel.saveNocItem({
+    const saveResult = await monthlyIndentModel.saveNocItem({
       nocId, 
       facilityId, 
       itemId, 
       requestedqty, 
       stockInHand, 
       itemRemarks, 
-      isMC: isMC === true || isMC === 'true',
+      isMC: isDmeRequest(req),
       urgentNoc, 
       urgentRemark
     });
-    res.status(201).json({ message: 'Item saved successfully', nocItemId });
+    if (saveResult && saveResult.requiresConfirmation) {
+      return res.status(200).json(saveResult);
+    }
+    res.status(201).json({ message: 'Save Data successfully', nocItemId: saveResult });
   } catch (error) {
     console.error('saveNocItem error:', error);
     res.status(400).json({ error: error.message || 'Failed to save item' });
@@ -292,9 +303,22 @@ async function saveNocItem(req, res) {
 async function updateNocItem(req, res) {
   try {
     const { nocItemId } = req.params;
-    const { requestedqty, stockInHand, itemRemarks } = req.body;
-    await monthlyIndentModel.updateNocItem({ nocItemId, requestedqty, stockInHand, itemRemarks });
-    res.json({ message: 'Item updated successfully' });
+    const facilityId = req.user?.facilityId;
+    const { requestedqty, stockInHand, itemRemarks, urgentNoc, urgentRemark } = req.body;
+    const updateResult = await monthlyIndentModel.updateNocItem({
+      nocItemId,
+      facilityId,
+      requestedqty,
+      stockInHand,
+      itemRemarks,
+      isMC: isDmeRequest(req),
+      urgentNoc,
+      urgentRemark,
+    });
+    if (updateResult && updateResult.requiresConfirmation) {
+      return res.status(200).json(updateResult);
+    }
+    res.json({ message: 'Updated successfully' });
   } catch (error) {
     console.error('updateNocItem error:', error);
     res.status(400).json({ error: error.message || 'Failed to update item' });

@@ -29,7 +29,8 @@ describe('Warehouse Receipt Quantities in Nos (UNITCOUNT)', () => {
       const items = await warehouseReceiptModel.getReceiptItems(32718, 1);
       assert.equal(calls.length, 1);
       assert.match(calls[0].sql, /NVL\(ii\.NEEDED, 0\) \* NVL\(m1\.UNITCOUNT, 1\) as "indentQty"/i);
-      assert.match(calls[0].sql, /NVL\(SUM\(ot\.ISSUEQTY\), 0\) \* NVL\(m1\.UNITCOUNT, 1\).*as "whIssueQty"/i);
+      assert.match(calls[0].sql, /NVL\(SUM\(ot\.ISSUEQTY\), 0\) AS issueQty/i);
+      assert.match(calls[0].sql, /NVL\(ot_agg\.issueQty, 0\) \* NVL\(m1\.UNITCOUNT, 1\) as "whIssueQty"/i);
       assert.equal(items[0].indentQty, 5000);
       assert.equal(items[0].whIssueQty, 5000);
     } finally {
@@ -153,6 +154,77 @@ describe('Warehouse Receipt Quantities in Nos (UNITCOUNT)', () => {
       assert.equal(itemInsert.binds.shortQty, 0);
       assert.equal(batchInsert.binds.absRQty, 5000);
       assert.equal(redundantShortQtyUpdate, undefined);
+    } finally {
+      db.getConnection = origGetConnection;
+    }
+  });
+
+  it('saveReceiptItemsBulk saves only items with stockLocation and allocates ShortQty for partial receiptQty', async () => {
+    const executed = [];
+    const origGetConnection = db.getConnection;
+    let nextId = 910;
+    db.getConnection = async () => ({
+      async execute(sql, binds) {
+        executed.push({ sql, binds });
+        if (sql.includes('INSERT INTO tbFacilityReceiptItems')) {
+          return { outBinds: { outId: [nextId++] } };
+        }
+        return { rows: [], rowsAffected: 1 };
+      },
+      async commit() {},
+      async rollback() {},
+      async close() {}
+    });
+
+    try {
+      const res = await warehouseReceiptModel.saveReceiptItemsBulk(32718, 1, [
+        {
+          facReceiptItemId: null,
+          indentItemId: 501,
+          itemId: 10,
+          receiptQty: 70,
+          stockLocation: 12,
+          batches: [
+            { batchNo: 'B1', mfgDate: '01/01/2025', expDate: '01/01/2027', issueQty: 77 }
+          ]
+        },
+        {
+          facReceiptItemId: null,
+          indentItemId: 502,
+          itemId: 11,
+          receiptQty: 50,
+          stockLocation: '', // Not selected -> must be skipped
+          batches: [
+            { batchNo: 'B2', mfgDate: '01/01/2025', expDate: '01/01/2027', issueQty: 50 }
+          ]
+        }
+      ]);
+
+      assert.equal(res.success, true);
+      assert.equal(res.savedCount, 1);
+
+      const itemInserts = executed.filter((e) => e.sql.includes('INSERT INTO tbFacilityReceiptItems'));
+      const batchInserts = executed.filter((e) => e.sql.includes('INSERT INTO tbFacilityReceiptBatches'));
+      assert.equal(itemInserts.length, 1);
+      assert.equal(batchInserts.length, 1);
+      assert.equal(itemInserts[0].binds.receiptQty, 70);
+      assert.equal(itemInserts[0].binds.shortQty, 7);
+      assert.equal(batchInserts[0].binds.absRQty, 70);
+      assert.equal(batchInserts[0].binds.shortQty, 7);
+
+      await assert.rejects(
+        () => warehouseReceiptModel.saveReceiptItemsBulk(32718, 1, [
+          {
+            facReceiptItemId: null,
+            indentItemId: 503,
+            itemId: 12,
+            receiptQty: 80,
+            stockLocation: 12,
+            batches: [{ batchNo: 'B3', mfgDate: '01/01/2025', expDate: '01/01/2027', issueQty: 77 }]
+          }
+        ]),
+        /cannot be greater than Warehouse Issue Quantity/
+      );
     } finally {
       db.getConnection = origGetConnection;
     }

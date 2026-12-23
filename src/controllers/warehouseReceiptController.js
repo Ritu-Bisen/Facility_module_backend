@@ -4,11 +4,7 @@ const logger = require('../utils/logger');
 async function getWarehouseIndents(req, res) {
     try {
         const { facilityId } = req.user; // Assuming authMiddleware puts user object on req
-        const accYear = req.query.accYear;
-        
-        if (!accYear) {
-            return res.status(400).json({ success: false, message: 'Financial year is required' });
-        }
+        const accYear = req.query.accYear || 'current';
 
         const data = await warehouseReceiptModel.getWarehouseIndents(facilityId, accYear);
         res.json({ success: true, data });
@@ -54,21 +50,28 @@ async function getReceiptDetails(req, res) {
             return res.status(400).json({ success: false, message: 'Receipt ID is required' });
         }
 
-        const header = await warehouseReceiptModel.getReceiptHeader(facilityId, receiptId);
+        const [header, items, allBatches] = await Promise.all([
+            warehouseReceiptModel.getReceiptHeader(facilityId, receiptId),
+            warehouseReceiptModel.getReceiptItems(facilityId, receiptId),
+            warehouseReceiptModel.getReceiptBatchesByReceipt(facilityId, receiptId)
+        ]);
         
         if (!header) {
             return res.status(404).json({ success: false, message: 'Receipt not found' });
         }
 
-        const items = await warehouseReceiptModel.getReceiptItems(facilityId, receiptId);
-        
-        // Fetch batches for each item
-        const itemsWithBatches = await Promise.all(items.map(async (item) => {
-            const batches = await warehouseReceiptModel.getReceiptBatches(item.indentItemId);
-            return {
-                ...item,
-                batches
-            };
+        const batchesByIndentItem = new Map();
+        for (const batch of allBatches || []) {
+            const key = String(batch.indentItemId);
+            if (!batchesByIndentItem.has(key)) {
+                batchesByIndentItem.set(key, []);
+            }
+            batchesByIndentItem.get(key).push(batch);
+        }
+
+        const itemsWithBatches = items.map((item) => ({
+            ...item,
+            batches: batchesByIndentItem.get(String(item.indentItemId)) || []
         }));
 
         res.json({
@@ -106,6 +109,32 @@ async function saveReceiptItem(req, res) {
     } catch (error) {
         logger.error(`Error in saveReceiptItem route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
         res.status(500).json({ success: false, message: 'Failed to save receipt item' });
+    }
+}
+
+async function saveReceiptItemsBulk(req, res) {
+    try {
+        const { facilityId } = req.user;
+        const { receiptId } = req.params;
+        const { items } = req.body || {};
+
+        if (!Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ success: false, message: 'Items array is required.' });
+        }
+
+        const selectedItems = items.filter(
+            (item) => item && item.stockLocation !== undefined && item.stockLocation !== null && String(item.stockLocation).trim() !== ''
+        );
+
+        if (selectedItems.length === 0) {
+            return res.status(400).json({ success: false, message: 'Please select a Stock Location for at least one item.' });
+        }
+
+        const result = await warehouseReceiptModel.saveReceiptItemsBulk(facilityId, receiptId, selectedItems);
+        res.json(result);
+    } catch (error) {
+        logger.error(`Error in saveReceiptItemsBulk route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
+        res.status(400).json({ success: false, message: error.message || 'Failed to save receipt items' });
     }
 }
 
@@ -199,7 +228,7 @@ async function createWarehouseReceipt(req, res) {
         res.json(result);
     } catch (error) {
         console.error('Error in createWarehouseReceipt:', error);
-        res.status(500).json({
+        res.status(error.statusCode || 500).json({
             success: false,
             message: error.message || 'Failed to create warehouse receipt'
         });
@@ -233,6 +262,7 @@ module.exports = {
     getReceiptDetails,
     getStockLocations,
     saveReceiptItem,
+    saveReceiptItemsBulk,
     getReceiptBatches,
     addBatch,
     completeReceipt,

@@ -1,50 +1,230 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
 
-async function getWarehouseIndents(facilityId, accYear) {
-    let query = `
-        SELECT 
-            w.WarehouseName as "warehouse",
-            COALESCE(i.RequestDocNo, n.NOCNumber) as "indentNo",
-            i.IndentID as "indentId",
-            TO_CHAR(COALESCE(i.RequestDate, n.NOCDate, i.IndentDate), 'DD-MM-YYYY') as "indentDate",
-            i.IndentNo as "whIssueNo",
-            TO_CHAR(i.IndentDate, 'DD-MM-YYYY') as "whIssueDate",
-            CASE 
-                WHEN r.FacReceiptID IS NOT NULL AND r.Status = 'C' THEN 'Completed'
-                WHEN r.FacReceiptID IS NOT NULL THEN 'Incomplete'
-                WHEN (SELECT COUNT(*) FROM tbFacilityReceipts r2 WHERE r2.IndentID = i.IndentID) > 0 THEN 'Partial Receipt'
-                ELSE 'Yet to be Received'
-            END as "receiptStatus",
-            r.FacReceiptNo as "receiptNo",
-            TO_CHAR(r.FacReceiptDate, 'DD-MM-YYYY') as "receiptDate",
-            r.FacReceiptID as "receiptId",
-            CAST(del.DROPDATE AS DATE) AS "dropDate1",
-            TO_CHAR(del.DROPDATE, 'DD-MM-YYYY') AS "deliveryDate",
-            TO_CHAR(del.DROPDATE, 'DD-MM-RR HH24:MI:SS') AS "dropDateTime",
-            case when r.facreceiptdate is null and del.DROPDATE is not null then round(sysdate-CAST(del.DROPDATE AS DATE)) else 0 end as "noOfDaysSinceDeliveredNotReceived"
-        FROM tbIndents i
-        LEFT JOIN masWarehouses w ON i.WarehouseID = w.WarehouseID
-        LEFT JOIN masCGMSCNOC n ON n.NOCID = i.NOCID
-        INNER JOIN masAccYearSettings y ON (TRUNC(COALESCE(i.RequestDate, n.NOCDate, i.IndentDate)) BETWEEN TRUNC(y.StartDate) AND TRUNC(y.EndDate))
-        LEFT JOIN tbFacilityReceipts r ON r.IndentID = i.IndentID
-        LEFT JOIN (
-            SELECT tbb.indentid as IndID, tbi.DROPDATE 
-            FROM TBTRAVALEMASTER tb 
-            INNER JOIN masvehical v ON v.vid = tb.vid
-            INNER JOIN TBINDENTTRAVALE tbi ON tbi.voucherid = tb.voucherid
-            INNER JOIN tbindents tbb ON tbb.indentid = tbi.indentid
-            WHERE tbi.DROPDATE IS NOT NULL AND tbb.facilityid = :facilityId
-        ) del ON del.IndID = i.indentid
-        WHERE i.FacilityID = :facilityId
-          AND y.ACCYRSETID = :accYear
-          AND i.Status NOT IN ('I', 'D')
-        ORDER BY COALESCE(i.RequestDate, n.NOCDate, i.IndentDate) DESC, i.IndentID DESC, r.FacReceiptDate DESC
+async function resolveAccYearId(accYear) {
+    const str = accYear !== undefined && accYear !== null ? String(accYear).trim() : '';
+    if (str && str.toLowerCase() !== 'current') {
+        const parsed = Number(str);
+        return Number.isFinite(parsed) ? parsed : accYear;
+    }
+    const query = `
+        SELECT ACCYRSETID AS "id"
+        FROM (
+            SELECT ACCYRSETID,
+                   CASE WHEN SYSDATE BETWEEN StartDate AND EndDate THEN 0 ELSE 1 END AS PRIORITY
+            FROM masAccYearSettings
+            ORDER BY PRIORITY ASC, StartDate DESC
+        )
+        WHERE ROWNUM = 1
     `;
-    const params = { facilityId, accYear };
+    const res = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    if (!res.rows || res.rows.length === 0) {
+        throw new Error('No financial year settings found');
+    }
+    return Number(res.rows[0].id || res.rows[0].ID);
+}
+
+async function getWarehouseIndents(facilityId, accYear) {
+    const parsedFacilityId = Number(facilityId);
+    const resolvedAccYear = await resolveAccYearId(accYear);
+
+    // Mirrors PopulateWHIndents() from live WarehouseRectReturnsFAC.aspx.cs
+    // Isolates the ~facility+year indents once in target_indents CTE using sargable date predicates
+    const indentsQuery = `
+        WITH target_indents AS (
+            SELECT /*+ MATERIALIZE */
+                e1.IndentId,
+                e1.indentno,
+                e1.FacilityID,
+                e1.WarehouseID,
+                m1.WarehouseName,
+                e1.IndentDate,
+                e1.nocid,
+                nf.nocnumber,
+                nf.nocdate,
+                NVL(e1.status, 'I') AS WHStatus
+            FROM tbIndents e1
+            INNER JOIN masAccYearSettings yr
+                ON (e1.IndentDate >= TRUNC(yr.StartDate) AND e1.IndentDate < TRUNC(yr.EndDate) + 1)
+            INNER JOIN mascgmscnoc nf
+                ON (nf.FacilityID = e1.FacilityID AND nf.nocid = e1.nocid)
+            INNER JOIN masWarehouses m1
+                ON (m1.WarehouseID = e1.WarehouseID)
+            WHERE yr.AccYrSetID = :accYear
+              AND e1.FacilityID = :facilityId
+              AND e1.Status NOT IN ('IN', 'D')
+              AND nf.nocnumber IS NOT NULL
+        ),
+        qty_summary AS (
+            SELECT
+                ti.IndentId,
+                SUM(NVL(e3.IssueQty, 0)) AS IssueQty,
+                SUM(NVL(fri.AbsRQty, 0)) AS AbsRQty,
+                SUM(NVL(e3.IssueQty, 0)) - SUM(NVL(fri.AbsRQty, 0)) AS remain
+            FROM target_indents ti
+            INNER JOIN tbIndentItems e2 ON (e2.IndentId = ti.IndentId)
+            INNER JOIN masitems mi ON (mi.itemid = e2.itemid)
+            INNER JOIN tbOutwards e3 ON (e3.IndentItemId = e2.IndentItemId)
+            LEFT OUTER JOIN tbFacilityReceipts fr ON (fr.FacilityID = ti.FacilityID AND fr.IndentId = ti.IndentId)
+            LEFT OUTER JOIN tbFacilityReceiptItems fri ON (fri.FacReceiptId = fr.FacReceiptId AND fri.itemid = e2.itemid)
+            WHERE e3.IssueQty > 0
+            GROUP BY ti.IndentId
+        ),
+        del_summary AS (
+            SELECT
+                tbi.indentid AS IndID,
+                MAX(tbi.DROPDATE) AS DROPDATE
+            FROM TBINDENTTRAVALE tbi
+            INNER JOIN target_indents ti ON (ti.IndentId = tbi.indentid)
+            INNER JOIN TBTRAVALEMASTER tb ON (tb.voucherid = tbi.voucherid)
+            INNER JOIN masvehical v ON (v.vid = tb.vid)
+            WHERE tbi.DROPDATE IS NOT NULL
+            GROUP BY tbi.indentid
+        )
+        SELECT /*+ NO_PARALLEL */
+            ti.WarehouseID AS "warehouseId",
+            ti.WarehouseName AS "warehouse",
+            ti.IndentId AS "indentId",
+            ti.indentno AS "whIssueNo",
+            TO_CHAR(ti.IndentDate, 'DD-MM-YYYY') AS "whIssueDate",
+            ti.IndentDate AS "rawWhIssueDate",
+            ti.nocnumber AS "indentNo",
+            TO_CHAR(ti.nocdate, 'DD-MM-YYYY') AS "indentDate",
+            ti.FacilityID AS "facilityId",
+            qs.IssueQty AS "issueQty",
+            qs.AbsRQty AS "absRQty",
+            qs.remain AS "remain",
+            CASE
+                WHEN qs.IssueQty = qs.AbsRQty THEN 'Received'
+                ELSE (
+                    CASE
+                        WHEN qs.IssueQty = qs.remain THEN 'Yet to be Received'
+                        ELSE 'Partial Receipt'
+                    END
+                )
+            END AS "indentReceiptStatus",
+            ti.WHStatus AS "whStatus",
+            CAST(ds.DROPDATE AS DATE) AS "dropDate1",
+            TO_CHAR(ds.DROPDATE, 'DD-MM-YYYY') AS "deliveryDate",
+            TO_CHAR(ds.DROPDATE, 'DD-MM-RR HH24:MI:SS') AS "dropDateTime",
+            CASE
+                WHEN ds.DROPDATE IS NOT NULL THEN ROUND(SYSDATE - CAST(ds.DROPDATE AS DATE))
+                ELSE 0
+            END AS "daysSinceDelivery"
+        FROM target_indents ti
+        INNER JOIN qty_summary qs ON (qs.IndentId = ti.IndentId)
+        LEFT JOIN del_summary ds ON (ds.IndID = ti.IndentId)
+        ORDER BY ti.IndentDate DESC, ti.IndentId DESC
+    `;
+
+    // Mirrors PopulateReceipts() from live WarehouseRectReturnsFAC.aspx.cs (ordered by FacReceiptNo DESC)
+    const receiptsQuery = `
+        SELECT /*+ NO_PARALLEL */
+            a1.IndentID AS "indentId",
+            a1.FacReceiptID AS "receiptId",
+            a1.FacReceiptNo AS "receiptNo",
+            TO_CHAR(a1.FacReceiptDate, 'DD-MM-YYYY') AS "receiptDate",
+            a1.Status AS "rawStatus",
+            CASE 
+                WHEN a1.Status = 'C' THEN 'Completed'
+                WHEN a1.Status = 'I' THEN 'Incomplete'
+                WHEN a1.Status IS NULL THEN ''
+                ELSE 'Incomplete'
+            END AS "status"
+        FROM tbIndents a
+        INNER JOIN tbFacilityReceipts a1 ON (a1.IndentID = a.IndentID)
+        INNER JOIN masAccYearSettings yr ON (a.IndentDate >= TRUNC(yr.StartDate) AND a.IndentDate < TRUNC(yr.EndDate) + 1)
+        WHERE a1.FacilityID = :facilityId
+          AND yr.AccYrSetID = :accYear
+        ORDER BY a1.FacReceiptNo DESC, a1.FacReceiptDate DESC
+    `;
+
+    const params = {
+        facilityId: Number.isFinite(parsedFacilityId) ? parsedFacilityId : facilityId,
+        accYear: resolvedAccYear
+    };
+
     try {
-        const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-        return result.rows || [];
+        // Run both queries concurrently in one parallel DB roundtrip
+        const [indentsResult, receiptsResult] = await Promise.all([
+            db.execute(indentsQuery, params, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
+            db.execute(receiptsQuery, params, { outFormat: oracledb.OUT_FORMAT_OBJECT })
+        ]);
+
+        const indents = indentsResult.rows || [];
+        if (indents.length === 0) {
+            return [];
+        }
+
+        const receiptRows = receiptsResult.rows || [];
+
+        const receiptsByIndent = new Map();
+        for (const r of receiptRows) {
+            const key = String(r.indentId);
+            if (!receiptsByIndent.has(key)) {
+                receiptsByIndent.set(key, []);
+            }
+            receiptsByIndent.get(key).push({
+                slNo: receiptsByIndent.get(key).length + 1,
+                receiptId: r.receiptId,
+                receiptNo: r.receiptNo,
+                receiptDate: r.receiptDate,
+                rawStatus: r.rawStatus,
+                status: r.status
+            });
+        }
+
+        const mappedRows = indents.map((row, idx) => {
+            const indentReceipts = receiptsByIndent.get(String(row.indentId)) || [];
+            const primaryReceipt = indentReceipts[0] || null;
+            const hasReceipts = indentReceipts.length > 0;
+
+            // Live gvWarehouseIssues_RowDataBound rule:
+            // Only allow creating new receipt when WHStatus == 'C', no receipts exist yet, and status != 'Completed'
+            const canCreateReceipt =
+                row.whStatus === 'C' &&
+                !hasReceipts &&
+                row.indentReceiptStatus !== 'Completed';
+
+            let receiptStatus;
+            if (hasReceipts) {
+                const hasIncomplete = indentReceipts.some((r) => r.rawStatus === 'I' || r.status === 'Incomplete');
+                const hasCompleted = indentReceipts.some((r) => r.rawStatus === 'C' || r.status === 'Completed');
+                receiptStatus = hasIncomplete ? 'Incomplete' : (hasCompleted ? 'Completed' : (primaryReceipt.status || 'Incomplete'));
+            } else {
+                receiptStatus = row.indentReceiptStatus || 'Yet to be Received';
+            }
+
+            const { daysSinceDelivery, rawWhIssueDate, ...rest } = row;
+            return {
+                ...rest,
+                _origIdx: idx,
+                receiptStatus,
+                receiptNo: primaryReceipt ? primaryReceipt.receiptNo : null,
+                receiptDate: primaryReceipt ? primaryReceipt.receiptDate : null,
+                receiptId: primaryReceipt ? primaryReceipt.receiptId : null,
+                receipts: indentReceipts,
+                canCreateReceipt,
+                noOfDaysSinceDeliveredNotReceived: primaryReceipt?.receiptDate ? 0 : (daysSinceDelivery || 0)
+            };
+        });
+
+        mappedRows.sort((a, b) => {
+            const rA = a.receiptNo ? String(a.receiptNo).trim() : '';
+            const rB = b.receiptNo ? String(b.receiptNo).trim() : '';
+            if (!rA && rB) return -1;
+            if (rA && !rB) return 1;
+            if (rA && rB) {
+                const cmp = rB.localeCompare(rA, undefined, { numeric: true, sensitivity: 'base' });
+                if (cmp !== 0) return cmp;
+            }
+            return a._origIdx - b._origIdx;
+        });
+
+        return mappedRows.map(({ _origIdx, ...row }, idx) => ({
+            ...row,
+            slNo: idx + 1
+        }));
     } catch (err) {
         console.error("Error executing getWarehouseIndents query:", err);
         throw err;
@@ -52,24 +232,36 @@ async function getWarehouseIndents(facilityId, accYear) {
 }
 
 async function getReceiptsByIndent(facilityId, indentId) {
-    let query = `
+    const parsedFacilityId = Number(facilityId);
+    const parsedIndentId = Number(indentId);
+    const query = `
         SELECT 
-            r.FacReceiptNo as "receiptNo",
-            r.FacReceiptID as "receiptId",
-            TO_CHAR(r.FacReceiptDate, 'DD-MM-YYYY') as "receiptDate",
+            a1.FacReceiptNo AS "receiptNo",
+            a1.FacReceiptID AS "receiptId",
+            TO_CHAR(a1.FacReceiptDate, 'DD-MM-YYYY') AS "receiptDate",
+            a1.Status AS "rawStatus",
             CASE 
-                WHEN r.Status = 'C' THEN 'Completed'
+                WHEN a1.Status = 'C' THEN 'Completed'
+                WHEN a1.Status = 'I' THEN 'Incomplete'
+                WHEN a1.Status IS NULL THEN ''
                 ELSE 'Incomplete'
-            END as "status"
-        FROM tbFacilityReceipts r
-        WHERE r.IndentID = :indentId
-          AND r.FacilityID = :facilityId
-        ORDER BY r.FacReceiptDate DESC
+            END AS "status"
+        FROM tbIndents a
+        INNER JOIN tbFacilityReceipts a1 ON (a1.IndentID = a.IndentID)
+        WHERE a1.IndentID = :indentId
+          AND a1.FacilityID = :facilityId
+        ORDER BY a1.FacReceiptNo DESC, a1.FacReceiptDate DESC
     `;
-    const params = { facilityId, indentId };
+    const params = {
+        facilityId: Number.isFinite(parsedFacilityId) ? parsedFacilityId : facilityId,
+        indentId: Number.isFinite(parsedIndentId) ? parsedIndentId : indentId
+    };
     try {
         const result = await db.execute(query, params, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-        return result.rows || [];
+        return (result.rows || []).map((row, idx) => ({
+            ...row,
+            slNo: idx + 1
+        }));
     } catch (err) {
         console.error("Error executing getReceiptsByIndent query:", err);
         throw err;
@@ -119,7 +311,7 @@ async function getReceiptHeader(facilityId, receiptId) {
 
 async function getReceiptItems(facilityId, receiptId) {
     let query = `
-        SELECT 
+        SELECT /*+ NO_PARALLEL */
             a.FacReceiptID as "facReceiptId", 
             b.FacReceiptItemID as "facReceiptItemId", 
             ii.ItemID as "itemId",
@@ -135,27 +327,49 @@ async function getReceiptItems(facilityId, receiptId) {
                  AND (
                      NVL(b.AbsRQty, 0) + GREATEST(
                          NVL(b.ShortQty, 0),
-                         NVL((SELECT SUM(rfb.ShortQty) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID), 0)
+                         NVL(rfb_agg.shortQty, 0)
                      )
-                 ) <= (SELECT NVL(SUM(ot.ISSUEQTY), 0) FROM tbOutwards ot WHERE ot.indentitemid = ii.indentitemid)
+                 ) <= NVL(ot_agg.issueQty, 0)
                 THEN NVL(b.AbsRQty, 0) * NVL(m1.UNITCOUNT, 1)
                 ELSE NVL(b.AbsRQty, 0)
             END as "receiptQty",
-            COALESCE(b.STOCKLOCATION, (SELECT MAX(rfb.STOCKLOCATION) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID)) as "stockLocation",
+            COALESCE(b.STOCKLOCATION, rfb_agg.stockLocation) as "stockLocation",
             NVL(rc.locationno, '-') as "stockLocationName",
             NVL(m1.UNITCOUNT, 1) as "packQty",
             CASE WHEN m1.ISEDL = 1 THEN 'EDL' ELSE 'Non-EDL' END as "edlType",
-            (SELECT MAX(rfb.BatchNo) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID) as "batchNo", 
-            (SELECT TO_CHAR(MAX(rfb.MfgDate), 'DD-MM-YYYY') FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID) as "mfgDate", 
-            (SELECT TO_CHAR(MAX(rfb.ExpDate), 'DD-MM-YYYY') FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID) as "expDate", 
-            NVL((SELECT SUM(rfb.ShortQty) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID), 0) as "shortQty", 
+            rfb_agg.batchNo as "batchNo", 
+            TO_CHAR(rfb_agg.mfgDate, 'DD-MM-YYYY') as "mfgDate", 
+            TO_CHAR(rfb_agg.expDate, 'DD-MM-YYYY') as "expDate", 
+            NVL(rfb_agg.shortQty, 0) as "shortQty", 
             ii.indentitemid as "indentItemId",
             NVL(ii.NEEDED, 0) * NVL(m1.UNITCOUNT, 1) as "indentQty",
-            (SELECT NVL(SUM(ot.ISSUEQTY), 0) * NVL(m1.UNITCOUNT, 1) FROM tbOutwards ot WHERE ot.indentitemid = ii.indentitemid) as "whIssueQty"
+            NVL(ot_agg.issueQty, 0) * NVL(m1.UNITCOUNT, 1) as "whIssueQty"
         FROM tbFacilityReceipts a
         INNER JOIN tbIndentItems ii on (ii.IndentID = a.IndentID)
         LEFT OUTER JOIN tbFacilityReceiptItems b on (b.FacReceiptID = a.FacReceiptID and b.IndentItemID = ii.IndentItemID)
-        LEFT OUTER JOIN masracks rc on (TO_CHAR(rc.RackID) = COALESCE(b.STOCKLOCATION, (SELECT MAX(rfb.STOCKLOCATION) FROM tbFacilityReceiptBatches rfb WHERE rfb.FacReceiptItemID = b.FacReceiptItemID)))
+        LEFT OUTER JOIN (
+            SELECT rfb.FacReceiptItemID,
+                   MAX(rfb.STOCKLOCATION) AS stockLocation,
+                   MAX(rfb.BatchNo) AS batchNo,
+                   MAX(rfb.MfgDate) AS mfgDate,
+                   MAX(rfb.ExpDate) AS expDate,
+                   NVL(SUM(rfb.ShortQty), 0) AS shortQty
+            FROM tbFacilityReceiptBatches rfb
+            INNER JOIN tbFacilityReceiptItems fri ON fri.FacReceiptItemID = rfb.FacReceiptItemID
+            WHERE fri.FacReceiptID = :receiptId
+            GROUP BY rfb.FacReceiptItemID
+        ) rfb_agg ON rfb_agg.FacReceiptItemID = b.FacReceiptItemID
+        LEFT OUTER JOIN (
+            SELECT ot.indentitemid,
+                   NVL(SUM(ot.ISSUEQTY), 0) AS issueQty
+            FROM tbOutwards ot
+            INNER JOIN tbIndentItems ii2 ON ii2.indentitemid = ot.indentitemid
+            INNER JOIN tbFacilityReceipts a2 ON a2.IndentID = ii2.IndentID
+            WHERE a2.FacReceiptID = :receiptId
+              AND a2.FacilityID = :facilityId
+            GROUP BY ot.indentitemid
+        ) ot_agg ON ot_agg.indentitemid = ii.indentitemid
+        LEFT OUTER JOIN masracks rc on (TO_CHAR(rc.RackID) = COALESCE(b.STOCKLOCATION, rfb_agg.stockLocation))
         INNER JOIN masItems m1 on (m1.ItemID = ii.ItemID)
         INNER JOIN masItemTypes m2 on (m2.ItemTypeID = m1.ItemTypeID)
         WHERE a.FacReceiptID = :receiptId
@@ -168,6 +382,40 @@ async function getReceiptItems(facilityId, receiptId) {
         return result.rows || [];
     } catch (err) {
         console.error("Error executing getReceiptItems query:", err);
+        throw err;
+    }
+}
+
+async function getReceiptBatchesByReceipt(facilityId, receiptId) {
+    const query = `
+        SELECT /*+ NO_PARALLEL */ DISTINCT
+               ii.indentitemid AS "indentItemId",
+               0 AS "slNo",
+               NVL(rc.locationno, '-') AS "locationno",
+               rb.inwno AS "inwNo",
+               rb.batchno AS "batchNo",
+               NVL(ot.issueqty, 0) * NVL(mi.unitcount, 1) AS "issueQty",
+               TO_CHAR(rb.mfgdate, 'DD/MM/YYYY') AS "mfgDate",
+               TO_CHAR(rb.expdate, 'DD/MM/YYYY') AS "expDate",
+               ii.itemid AS "itemId",
+               r.facreceiptid AS "facReceiptId",
+               ri.facreceiptitemid AS "facReceiptItemId"
+        FROM tbfacilityreceipts r
+        INNER JOIN tbindentitems ii ON ii.indentid = r.indentid
+        LEFT JOIN tboutwards ot ON ot.indentitemid = ii.indentitemid
+        LEFT JOIN tbfacilityreceiptitems ri ON ri.facreceiptid = r.facreceiptid AND ri.indentitemid = ii.indentitemid
+        LEFT JOIN tbfacilityreceiptbatches rfb ON rfb.facreceiptitemid = ri.facreceiptitemid
+        LEFT JOIN tbreceiptbatches rb ON rb.inwno = ot.inwno
+        INNER JOIN masitems mi ON mi.itemid = ii.itemid
+        LEFT JOIN masracks rc ON TO_CHAR(rc.rackid) = COALESCE(ri.stocklocation, rfb.stocklocation)
+        WHERE r.facreceiptid = :receiptId
+          AND r.facilityid = :facilityId
+    `;
+    try {
+        const result = await db.execute(query, { receiptId, facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+        return result.rows || [];
+    } catch (err) {
+        console.error("Error executing getReceiptBatchesByReceipt query:", err);
         throw err;
     }
 }
@@ -222,110 +470,214 @@ async function getStockLocations(facilityId) {
     }
 }
 
-async function saveReceiptItem(facilityId, receiptId, payload) {
+function normalizeBatchesForReceiptQty(validBatches, parsedReceiptQty) {
+    if (!Array.isArray(validBatches) || validBatches.length === 0) {
+        return { batches: [], totalShortQty: 0 };
+    }
+
+    const totalIssueQty = validBatches.reduce(
+        (sum, b) => sum + Number(b.issueQty !== undefined && b.issueQty !== null ? b.issueQty : (b.absRQty || 0)),
+        0
+    );
+
+    if (totalIssueQty > 0 && parsedReceiptQty > totalIssueQty) {
+        throw new Error(`Receipt Qty (${parsedReceiptQty}) cannot be greater than Warehouse Issue Quantity (${totalIssueQty}).`);
+    }
+
+    const explicitAbsSum = validBatches.reduce((sum, b) => sum + Number(b.absRQty || 0), 0);
+    const hasExplicitAllocation = validBatches.every(
+        (b) => b.absRQty !== undefined && b.absRQty !== null && b.shortQty !== undefined && b.shortQty !== null
+    ) && Math.abs(explicitAbsSum - parsedReceiptQty) <= 0.001;
+
+    if (hasExplicitAllocation) {
+        const normalized = validBatches.map((b) => ({
+            ...b,
+            computedAbsRQty: Number(b.absRQty || 0),
+            computedShortQty: Number(b.shortQty || 0)
+        }));
+        const totalShortQty = normalized.reduce((sum, b) => sum + b.computedShortQty, 0);
+        return { batches: normalized, totalShortQty };
+    }
+
+    let remainingReceiptQty = Math.max(0, parsedReceiptQty);
+    const normalized = validBatches.map((b) => {
+        const batchIssueQty = Number(b.issueQty !== undefined && b.issueQty !== null ? b.issueQty : (b.absRQty || 0));
+        const batchAbsRQty = Math.min(batchIssueQty, remainingReceiptQty);
+        const batchShortQty = Math.max(0, batchIssueQty - batchAbsRQty);
+        remainingReceiptQty = Math.max(0, remainingReceiptQty - batchAbsRQty);
+        return {
+            ...b,
+            computedAbsRQty: batchAbsRQty,
+            computedShortQty: batchShortQty
+        };
+    });
+    const totalShortQty = normalized.reduce((sum, b) => sum + b.computedShortQty, 0);
+    return { batches: normalized, totalShortQty };
+}
+
+async function saveReceiptItemWithConnection(connection, receiptId, payload) {
     let { facReceiptItemId, indentItemId, itemId, receiptQty, stockLocation, batches } = payload;
-    let connection;
 
     const parsedReceiptId = Number(receiptId);
     const parsedIndentItemId = Number(indentItemId);
     const parsedItemId = Number(itemId);
     const parsedReceiptQty = Number(receiptQty || 0);
+    if (!Number.isFinite(parsedReceiptQty) || parsedReceiptQty < 0) {
+        throw new Error('Receipt Qty must be 0 or greater.');
+    }
+
     const normalizedStockLocation =
-        stockLocation !== undefined && stockLocation !== null && stockLocation !== ''
-            ? String(stockLocation)
+        stockLocation !== undefined && stockLocation !== null && String(stockLocation).trim() !== ''
+            ? String(stockLocation).trim()
             : null;
+    if (!normalizedStockLocation) {
+        throw new Error('Stock Location is required to save an item.');
+    }
+
     const validBatches = Array.isArray(batches)
         ? batches.filter((b) => b && b.batchNo && b.mfgDate && b.expDate)
         : [];
-    const totalShortQty = validBatches.reduce((sum, b) => sum + Number(b.shortQty || 0), 0);
+    const { batches: normalizedBatches, totalShortQty } = normalizeBatchesForReceiptQty(validBatches, parsedReceiptQty);
 
+    if (!facReceiptItemId && Number.isFinite(parsedReceiptId) && Number.isFinite(parsedIndentItemId)) {
+        const existingRes = await connection.execute(
+            `SELECT FacReceiptItemID FROM tbFacilityReceiptItems
+             WHERE FacReceiptID = :receiptId AND IndentItemID = :indentItemId`,
+            { receiptId: parsedReceiptId, indentItemId: parsedIndentItemId },
+            { outFormat: oracledb.OUT_FORMAT_OBJECT }
+        );
+        if (existingRes?.rows?.length > 0) {
+            facReceiptItemId = existingRes.rows[0].FACRECEIPTITEMID || existingRes.rows[0].FacReceiptItemID;
+        }
+    }
+
+    if (facReceiptItemId) {
+        const parsedFacReceiptItemId = Number(facReceiptItemId);
+        const query = `
+            UPDATE tbFacilityReceiptItems
+            SET AbsRQty = :receiptQty, StockLocation = :stockLocation, ShortQty = :shortQty
+            WHERE FacReceiptItemID = :facReceiptItemId
+        `;
+        await connection.execute(query, {
+            receiptQty: parsedReceiptQty,
+            stockLocation: normalizedStockLocation,
+            shortQty: totalShortQty,
+            facReceiptItemId: parsedFacReceiptItemId
+        });
+
+        // Delete existing batches for this item to re-insert
+        await connection.execute(
+            `DELETE FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId`,
+            [parsedFacReceiptItemId]
+        );
+        facReceiptItemId = parsedFacReceiptItemId;
+    } else {
+        const query = `
+            INSERT INTO tbFacilityReceiptItems 
+            (FacReceiptID, IndentItemID, ItemID, AbsRQty, StockLocation, ShortQty) 
+            VALUES (:receiptId, :indentItemId, :itemId, :receiptQty, :stockLocation, :shortQty)
+            RETURNING FacReceiptItemID INTO :outId
+        `;
+        const params = {
+            receiptId: parsedReceiptId,
+            indentItemId: parsedIndentItemId,
+            itemId: parsedItemId,
+            receiptQty: parsedReceiptQty,
+            stockLocation: normalizedStockLocation,
+            shortQty: totalShortQty,
+            outId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
+        };
+        const result = await connection.execute(query, params);
+        if (result.outBinds && result.outBinds.outId && result.outBinds.outId.length > 0) {
+            facReceiptItemId = result.outBinds.outId[0];
+        }
+    }
+
+    // Insert Batches
+    if (normalizedBatches.length > 0 && facReceiptItemId) {
+        const batchQuery = `
+            INSERT INTO tbFacilityReceiptBatches
+            (FACReceiptItemID, ItemID, BatchNo, StockLocation, MfgDate, ExpDate, AbsRQty, ShortQty, qastatus)
+            VALUES
+            (:facReceiptItemId, :itemId, :batchNo, :stockLocation,
+             TO_DATE(:mfgDate,'DD/MM/YYYY'), TO_DATE(:expDate,'DD/MM/YYYY'),
+             :absRQty, :shortQty, '1')
+        `;
+        for (const b of normalizedBatches) {
+            await connection.execute(batchQuery, {
+                facReceiptItemId: Number(facReceiptItemId),
+                itemId: parsedItemId,
+                batchNo: b.batchNo,
+                stockLocation: normalizedStockLocation,
+                mfgDate: b.mfgDate,
+                expDate: b.expDate,
+                absRQty: b.computedAbsRQty,
+                shortQty: b.computedShortQty
+            });
+        }
+    }
+
+    return facReceiptItemId;
+}
+
+async function saveReceiptItem(facilityId, receiptId, payload) {
+    let connection;
     try {
         connection = await db.getConnection();
         // tbFacilityReceiptItems currently has no index in Oracle; allow slow segment writes without hitting 60s timeout
         connection.callTimeout = Math.max(connection.callTimeout || 0, 120000);
 
-        if (!facReceiptItemId && Number.isFinite(parsedReceiptId) && Number.isFinite(parsedIndentItemId)) {
-            const existingRes = await connection.execute(
-                `SELECT FacReceiptItemID FROM tbFacilityReceiptItems
-                 WHERE FacReceiptID = :receiptId AND IndentItemID = :indentItemId`,
-                { receiptId: parsedReceiptId, indentItemId: parsedIndentItemId },
-                { outFormat: oracledb.OUT_FORMAT_OBJECT }
-            );
-            if (existingRes?.rows?.length > 0) {
-                facReceiptItemId = existingRes.rows[0].FACRECEIPTITEMID || existingRes.rows[0].FacReceiptItemID;
-            }
-        }
-
-        if (facReceiptItemId) {
-            const parsedFacReceiptItemId = Number(facReceiptItemId);
-            const query = `
-                UPDATE tbFacilityReceiptItems
-                SET AbsRQty = :receiptQty, StockLocation = :stockLocation, ShortQty = :shortQty
-                WHERE FacReceiptItemID = :facReceiptItemId
-            `;
-            await connection.execute(query, {
-                receiptQty: parsedReceiptQty,
-                stockLocation: normalizedStockLocation,
-                shortQty: totalShortQty,
-                facReceiptItemId: parsedFacReceiptItemId
-            });
-
-            // Delete existing batches for this item to re-insert
-            await connection.execute(
-                `DELETE FROM tbFacilityReceiptBatches WHERE FacReceiptItemID = :facReceiptItemId`,
-                [parsedFacReceiptItemId]
-            );
-            facReceiptItemId = parsedFacReceiptItemId;
-        } else {
-            const query = `
-                INSERT INTO tbFacilityReceiptItems 
-                (FacReceiptID, IndentItemID, ItemID, AbsRQty, StockLocation, ShortQty) 
-                VALUES (:receiptId, :indentItemId, :itemId, :receiptQty, :stockLocation, :shortQty)
-                RETURNING FacReceiptItemID INTO :outId
-            `;
-            const params = {
-                receiptId: parsedReceiptId,
-                indentItemId: parsedIndentItemId,
-                itemId: parsedItemId,
-                receiptQty: parsedReceiptQty,
-                stockLocation: normalizedStockLocation,
-                shortQty: totalShortQty,
-                outId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
-            };
-            const result = await connection.execute(query, params);
-            if (result.outBinds && result.outBinds.outId && result.outBinds.outId.length > 0) {
-                facReceiptItemId = result.outBinds.outId[0];
-            }
-        }
-
-        // Insert Batches
-        if (validBatches.length > 0 && facReceiptItemId) {
-            const batchQuery = `
-                INSERT INTO tbFacilityReceiptBatches
-                (FACReceiptItemID, ItemID, BatchNo, StockLocation, MfgDate, ExpDate, AbsRQty, ShortQty, qastatus)
-                VALUES
-                (:facReceiptItemId, :itemId, :batchNo, :stockLocation,
-                 TO_DATE(:mfgDate,'DD/MM/YYYY'), TO_DATE(:expDate,'DD/MM/YYYY'),
-                 :absRQty, :shortQty, '1')
-            `;
-            for (const b of validBatches) {
-                await connection.execute(batchQuery, {
-                    facReceiptItemId: Number(facReceiptItemId),
-                    itemId: parsedItemId,
-                    batchNo: b.batchNo,
-                    stockLocation: normalizedStockLocation,
-                    mfgDate: b.mfgDate,
-                    expDate: b.expDate,
-                    absRQty: Number(b.issueQty || 0),
-                    shortQty: Number(b.shortQty || 0)
-                });
-            }
-        }
+        await saveReceiptItemWithConnection(connection, receiptId, payload);
 
         await connection.commit();
         return { success: true, message: 'Item and batches saved successfully' };
     } catch (err) {
         console.error("Error executing saveReceiptItem query", err);
+        if (connection) {
+            try {
+                await connection.rollback();
+            } catch (rollbackErr) {
+                console.error("Rollback error:", rollbackErr);
+            }
+        }
+        throw err;
+    } finally {
+        if (connection) {
+            try {
+                await connection.close();
+            } catch (err) {
+                console.error("Error closing connection", err);
+            }
+        }
+    }
+}
+
+async function saveReceiptItemsBulk(facilityId, receiptId, items) {
+    const itemsToSave = (Array.isArray(items) ? items : []).filter(
+        (item) => item && item.stockLocation !== undefined && item.stockLocation !== null && String(item.stockLocation).trim() !== ''
+    );
+
+    if (itemsToSave.length === 0) {
+        throw new Error('No items with a selected stock location to save.');
+    }
+
+    let connection;
+    try {
+        connection = await db.getConnection();
+        connection.callTimeout = Math.max(connection.callTimeout || 0, 120000);
+
+        for (const item of itemsToSave) {
+            await saveReceiptItemWithConnection(connection, receiptId, item);
+        }
+
+        await connection.commit();
+        return {
+            success: true,
+            savedCount: itemsToSave.length,
+            message: `${itemsToSave.length} item(s) saved successfully`
+        };
+    } catch (err) {
+        console.error("Error executing saveReceiptItemsBulk query", err);
         if (connection) {
             try {
                 await connection.rollback();
@@ -600,6 +952,61 @@ async function createWarehouseReceipt(facilityId, indentId, receiptDate) {
             return { success: true, data: { receiptId: checkResult.rows[0].receiptId } };
         }
 
+        // 1b. Validate receiptDate against Delivery Date (if present) or WH Issue Date
+        if (receiptDate !== undefined && receiptDate !== null && String(receiptDate).trim() !== '') {
+            const normalizedReceiptDate = String(receiptDate).trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(normalizedReceiptDate)) {
+                const err = new Error('Invalid receipt date format. Expected YYYY-MM-DD.');
+                err.statusCode = 400;
+                throw err;
+            }
+
+            const dateBoundsRes = await connection.execute(
+                `
+                    SELECT
+                        TO_CHAR(TRUNC(i.IndentDate), 'YYYY-MM-DD') AS "whIssueYmd",
+                        TO_CHAR(TRUNC(i.IndentDate), 'DD-MM-YYYY') AS "whIssueDate",
+                        TO_CHAR(TRUNC(ds.dropDate), 'YYYY-MM-DD') AS "deliveryYmd",
+                        TO_CHAR(TRUNC(ds.dropDate), 'DD-MM-YYYY') AS "deliveryDate"
+                    FROM tbIndents i
+                    LEFT JOIN (
+                        SELECT tbi.indentid, MAX(tbi.DROPDATE) AS dropDate
+                        FROM TBINDENTTRAVALE tbi
+                        INNER JOIN TBTRAVALEMASTER tb ON tb.voucherid = tbi.voucherid
+                        INNER JOIN masvehical v ON v.vid = tb.vid
+                        WHERE tbi.indentid = :indentId
+                          AND tbi.DROPDATE IS NOT NULL
+                        GROUP BY tbi.indentid
+                    ) ds ON ds.indentid = i.IndentId
+                    WHERE i.IndentId = :indentId
+                      AND i.FacilityID = :facilityId
+                `,
+                { indentId: Number(indentId), facilityId: Number(facilityId) },
+                { outFormat: oracledb.OUT_FORMAT_OBJECT }
+            );
+
+            const bounds = dateBoundsRes.rows && dateBoundsRes.rows[0];
+            if (bounds) {
+                const deliveryYmd = bounds.deliveryYmd || bounds.DELIVERYYMD;
+                const deliveryDate = bounds.deliveryDate || bounds.DELIVERYDATE;
+                const whIssueYmd = bounds.whIssueYmd || bounds.WHISSUEYMD;
+                const whIssueDate = bounds.whIssueDate || bounds.WHISSUEDATE;
+
+                if (deliveryYmd) {
+                    if (normalizedReceiptDate < deliveryYmd) {
+                        const err = new Error(`Receipt date cannot be earlier than Delivery Date (${deliveryDate})`);
+                        err.statusCode = 400;
+                        throw err;
+                    }
+                } else if (whIssueYmd && normalizedReceiptDate < whIssueYmd) {
+                    const err = new Error(`Receipt date cannot be earlier than Warehouse Issue Date (${whIssueDate})`);
+                    err.statusCode = 400;
+                    throw err;
+                }
+            }
+            receiptDate = normalizedReceiptDate;
+        }
+
         // 2. Get Facility Code
         const facRes = await connection.execute(
             'SELECT FacilityCode FROM masFacilities WHERE FacilityID = :facilityId',
@@ -743,7 +1150,9 @@ module.exports = {
     getReceiptItems,
     getStockLocations,
     saveReceiptItem,
+    saveReceiptItemsBulk,
     getReceiptBatches,
+    getReceiptBatchesByReceipt,
     addBatch,
     completeFacilityReceipt,
     completeReceipt: completeFacilityReceipt,
