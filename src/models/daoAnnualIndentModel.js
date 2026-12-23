@@ -6,16 +6,36 @@ const MASTER_TTL_MS = 5 * 60 * 1000;
 
 /**
  * Get Financial Years for DAO Approval
+ * Only returns the upcoming/future financial year (starting from the next 1 April;
+ * rolls over automatically on 1 April when a new financial year starts).
  */
 async function getDaoFinYears() {
-  return cache.getOrLoad('dao:fin-years', MASTER_TTL_MS, async () => {
+  const now = new Date();
+  const nextFyStartYear = now.getMonth() >= 3 ? now.getFullYear() + 1 : now.getFullYear();
+  return cache.getOrLoad(`dao:fin-years:${nextFyStartYear}`, MASTER_TTL_MS, async () => {
     try {
       const query = `
         select accyrsetid, accyear,
                case when sysdate between startdate and enddate then 'Y' else 'N' end as is_current
-        from masaccyearsettings 
-        where accyrsetid > 537 
-        order by accyrsetid desc
+        from masaccyearsettings
+        where trunc(startdate) >= to_date(
+          (case when extract(month from sysdate) >= 4
+                then extract(year from sysdate) + 1
+                else extract(year from sysdate)
+           end) || '-04-01',
+          'YYYY-MM-DD'
+        )
+          and trunc(startdate) < add_months(
+            to_date(
+              (case when extract(month from sysdate) >= 4
+                    then extract(year from sysdate) + 1
+                    else extract(year from sysdate)
+               end) || '-04-01',
+              'YYYY-MM-DD'
+            ),
+            12
+          )
+        order by startdate asc, accyrsetid asc
       `;
       const res = await db.execute(query, {}, { outFormat: oracledb.OUT_FORMAT_OBJECT });
       return (res.rows || []).map(r => ({
@@ -91,6 +111,7 @@ async function getDaoDrugs(facilityId, finYearId, subcatId) {
           and m.categoryid not in (62) 
           and mf.facilitytypeid = 371 
           and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+          and a.CMHOAPRSTATUS is null
           and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
           and a.accyrsetid = :fyId 
           ${whereClause}
@@ -135,6 +156,7 @@ async function getDaoFacilityItems(facilityId, finYearId, itemId) {
       where a.status = 'C' 
         and mf.facilitytypeid = 371 
         and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+        and a.CMHOAPRSTATUS is null
         and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
         and m.itemid = :itmId 
         and a.accyrsetid = :fyId  
@@ -241,6 +263,84 @@ async function approveDaoBatchItems(items, finYearId) {
 }
 
 /**
+ * Approve ALL pending facility indent items across all drugs/categories
+ * for the district and financial year, optionally saving any edited rows on the current page first.
+ */
+async function approveAllDaoItems(facilityId, finYearId, currentItems = []) {
+  let connection;
+  try {
+    connection = await db.getConnection();
+    const facId = Number(facilityId) || 0;
+    const fyId = Number(finYearId) || 547;
+    let batchUpdatedCount = 0;
+
+    if (Array.isArray(currentItems) && currentItems.length > 0) {
+      const unapprovedCurrentItems = currentItems.filter(item => item && item.isApproved !== true);
+      if (unapprovedCurrentItems.length > 0) {
+        const binds = unapprovedCurrentItems.map(item => ({
+          aprQty: Math.max(0, Number(item.bmoApprovedQty ?? item.anlQty ?? 0) || 0),
+          aiId: Number(item.anualIndentId),
+          itmId: Number(item.itemId),
+          facId: Number(item.facilityId),
+          fyId
+        }));
+
+        const batchSql = `
+          update /*+ NO_PARALLEL */ Anualindent
+          set CMHOAPPROVEDQTY = :aprQty, CMHOAPRSTATUS = 'Y'
+          where ANUALINDENTID = :aiId
+            and itemid = :itmId
+            and facilityid = :facId
+            and accyrsetid = :fyId
+        `;
+        const batchRes = await connection.executeMany(batchSql, binds, { autoCommit: false });
+        batchUpdatedCount = Number(batchRes?.rowsAffected || binds.length);
+      }
+    }
+
+    const bulkSql = `
+      update /*+ NO_PARALLEL */ Anualindent a
+      set a.CMHOAPPROVEDQTY = NVL(a.CMHOAPPROVEDQTY, NVL(a.facilityindentqty, 0)),
+          a.CMHOAPRSTATUS = 'Y'
+      where a.accyrsetid = :fyId
+        and a.status = 'C'
+        and a.facilityindentqty > 0
+        and (a.CMHOAPRSTATUS is null or a.CMHOAPRSTATUS <> 'Y')
+        and a.facilityid in (
+          select mf.facilityid
+          from masfacilities mf
+          where mf.isactive = 1
+            and mf.facilitytypeid = 371
+            and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+            and mf.districtid in (
+              select distinct districtid from masfacilities where facilityid = :facId
+            )
+        )
+    `;
+    const bulkRes = await connection.execute(bulkSql, { fyId, facId }, { autoCommit: false });
+    const bulkUpdatedCount = Number(bulkRes?.rowsAffected || 0);
+
+    await connection.commit();
+    return {
+      success: true,
+      batchUpdatedCount,
+      bulkUpdatedCount,
+      count: batchUpdatedCount + bulkUpdatedCount
+    };
+  } catch (error) {
+    if (connection) {
+      try { await connection.rollback(); } catch (e) {}
+    }
+    console.error('Error in approveAllDaoItems:', error);
+    throw error;
+  } finally {
+    if (connection) {
+      try { await connection.close(); } catch (e) {}
+    }
+  }
+}
+
+/**
  * Bind Dispatch Detail (BindDispatchDedail)
  */
 async function getDaoDispatchDetails(facilityId, finYearId) {
@@ -260,18 +360,57 @@ async function getDaoDispatchDetails(facilityId, finYearId) {
         and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
     `;
 
-    const res = await db.execute(strQuery, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const countsQuery = `
+      select
+        count(1) as total_cnt,
+        sum(case when (a.CMHOAPRSTATUS is null or a.CMHOAPRSTATUS <> 'Y') then 1 else 0 end) as pending_cnt
+      from Anualindent a
+      inner join masfacilities mf on mf.facilityid = a.facilityid
+      where a.status = 'C'
+        and mf.isactive = 1
+        and mf.facilitytypeid = 371
+        and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+        and a.accyrsetid = :fyId
+        and a.facilityindentqty > 0
+        and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
+    `;
+
+    const [res, countsRes] = await Promise.all([
+      db.execute(strQuery, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
+      db.execute(countsQuery, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT })
+    ]);
+
+    const countsRow = countsRes.rows?.[0] || {};
+    const totalItemsCount = Number(countsRow.TOTAL_CNT || countsRow.total_cnt || 0);
+    const pendingItemsCount = Number(countsRow.PENDING_CNT || countsRow.pending_cnt || 0);
+
     if (res.rows && res.rows.length > 0) {
       const row = res.rows[0];
-      const isCompleted = (row.CMHOAPPROVE === 'C' || row.CHCAPPROVE === 'C');
+      const chcApprove = row.CHCAPPROVE || '';
+      const cmhoApprove = row.CMHOAPPROVE || '';
+      const isCompleted = (cmhoApprove === 'C' || chcApprove === 'C');
+      const hideGeneralTab = (chcApprove === 'C');
       return {
         dispatchNo: row.DISPATCHNO || '',
         dispatchDate: row.DISPATCHDATE || '',
-        cmhoApprove: row.CMHOAPPROVE || '',
-        isCompleted
+        chcApprove,
+        cmhoApprove,
+        isCompleted,
+        hideGeneralTab,
+        totalItemsCount,
+        pendingItemsCount
       };
     }
-    return { dispatchNo: '', dispatchDate: '', cmhoApprove: '', isCompleted: false };
+    return {
+      dispatchNo: '',
+      dispatchDate: '',
+      chcApprove: '',
+      cmhoApprove: '',
+      isCompleted: false,
+      hideGeneralTab: false,
+      totalItemsCount,
+      pendingItemsCount
+    };
   } catch (error) {
     console.error('Error fetching DAO dispatch details:', error);
     throw error;
@@ -423,7 +562,7 @@ async function freezeDaoIndent(facilityId, finYearId) {
 
     // 3. Freeze update: CMHOAPPROVE = 'C'
     const freezeSql = `
-      update masAnualindent
+      update /*+ NO_PARALLEL */ masAnualindent
       set CMHOAPPROVE = 'C'
       where accyrsetid = :fyId
         and indentid in (
@@ -458,6 +597,7 @@ module.exports = {
   getDaoFacilityItems,
   approveDaoItem,
   approveDaoBatchItems,
+  approveAllDaoItems,
   getDaoDispatchDetails,
   saveDaoDispatchDetails,
   freezeDaoIndent

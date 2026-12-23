@@ -14,6 +14,7 @@ router.get('/drugs', daoAnnualIndentController.getDrugs);
 router.get('/facility-items', daoAnnualIndentController.getFacilityItems);
 router.post('/approve-item', daoAnnualIndentController.approveItem);
 router.post('/approve-batch', daoAnnualIndentController.approveBatchItems);
+router.post('/approve-all', daoAnnualIndentController.approveAllItems);
 
 // General Tab (Dispatch & Freeze)
 router.get('/dispatch-details', daoAnnualIndentController.getDispatchDetails);
