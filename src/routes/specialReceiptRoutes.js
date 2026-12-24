@@ -25,8 +25,10 @@ router.post('/batch', specialReceiptController.saveBatch);
 router.put('/batch/:inwNo', specialReceiptController.updateBatch);
 router.delete('/batch/:inwNo', specialReceiptController.deleteBatch);
 
-// General & Freeze
+// General, Freeze & Delete
 router.post('/general', specialReceiptController.saveGeneral);
 router.post('/freeze', specialReceiptController.freezeReceipt);
+router.post('/freeze/:receiptId', specialReceiptController.freezeReceipt);
+router.delete('/:receiptId', specialReceiptController.deleteReceipt);
 
 module.exports = router;

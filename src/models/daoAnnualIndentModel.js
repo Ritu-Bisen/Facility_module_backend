@@ -341,6 +341,37 @@ async function approveAllDaoItems(facilityId, finYearId, currentItems = []) {
 }
 
 /**
+ * Fetch active Ayush facilities in the district that have not submitted/freezed
+ * their annual indent (status = 'C') for the selected financial year.
+ */
+async function getPendingDaoFacilities(executor, facId, fyId) {
+  const sql = `
+    SELECT mf.facilityid, mf.facilityname
+    FROM masfacilities mf
+    WHERE mf.isactive = 1
+      AND mf.facilitytypeid = 371
+      AND nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14)
+      AND mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
+      AND mf.facilityid not in (:facId)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM masAnualindent a
+        WHERE a.facilityid = mf.facilityid
+          AND a.status = 'C'
+          AND a.accyrsetid = :fyId
+      )
+    ORDER BY mf.facilityname
+  `;
+  const res = await executor.execute(sql, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+  return (res.rows || [])
+    .map(r => ({
+      facilityId: r.FACILITYID || r.facilityid,
+      facilityName: (r.FACILITYNAME || r.facilityname || '').trim()
+    }))
+    .filter(f => f.facilityName);
+}
+
+/**
  * Bind Dispatch Detail (BindDispatchDedail)
  */
 async function getDaoDispatchDetails(facilityId, finYearId) {
@@ -375,9 +406,10 @@ async function getDaoDispatchDetails(facilityId, finYearId) {
         and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)
     `;
 
-    const [res, countsRes] = await Promise.all([
+    const [res, countsRes, pendingFacilities] = await Promise.all([
       db.execute(strQuery, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
-      db.execute(countsQuery, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT })
+      db.execute(countsQuery, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
+      getPendingDaoFacilities(db, facId, fyId)
     ]);
 
     const countsRow = countsRes.rows?.[0] || {};
@@ -398,7 +430,8 @@ async function getDaoDispatchDetails(facilityId, finYearId) {
         isCompleted,
         hideGeneralTab,
         totalItemsCount,
-        pendingItemsCount
+        pendingItemsCount,
+        pendingFacilities
       };
     }
     return {
@@ -409,7 +442,8 @@ async function getDaoDispatchDetails(facilityId, finYearId) {
       isCompleted: false,
       hideGeneralTab: false,
       totalItemsCount,
-      pendingItemsCount
+      pendingItemsCount,
+      pendingFacilities
     };
   } catch (error) {
     console.error('Error fetching DAO dispatch details:', error);
@@ -488,26 +522,15 @@ async function freezeDaoIndent(facilityId, finYearId) {
     const totalCount = Number(resTotal.rows?.[0]?.CNT || 0);
 
     if (submittedCount !== totalCount) {
-      // Get unfreezed facilities
-      const strMissingFac = `
-        select distinct mf.facilityname, a.itemcode 
-        from Anualindent a   
-        inner join masfacilities mf on mf.facilityid = a.facilityid  
-        where mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId) 
-          and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14) 
-          and a.status = 'C' and mf.facilitytypeid = 371 and mf.isactive = 1 
-          and a.accyrsetid = :fyId 
-          and a.facilityindentqty > 0 
-          and a.CMHOAPRSTATUS is null
-      `;
-      const resMissingFac = await connection.execute(strMissingFac, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      const facNames = (resMissingFac.rows || []).map(r => `${r.FACILITYNAME}-${r.ITEMCODE}`).join(', ');
+      const pendingFacilities = await getPendingDaoFacilities(connection, facId, fyId);
+      const facNames = pendingFacilities.map(f => f.facilityName).join(', ');
 
       return {
         success: false,
         validationError: 'FACILITIES_NOT_SUBMITTED',
         message: 'Your all facilities have not freezed/submitted annual indents.',
-        detail: facNames
+        detail: facNames,
+        pendingFacilities
       };
     }
 

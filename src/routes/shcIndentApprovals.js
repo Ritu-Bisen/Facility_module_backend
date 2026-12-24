@@ -22,7 +22,7 @@ router.get("/", authenticate, async (req, res) => {
 
     let query = `
       SELECT
-          a.NOCSTATUS,
+        DISTINCT  a.NOCSTATUS,
           a.DISPATCHNO,
           TO_CHAR(a.DISPATCHDATE, 'DD-MM-YYYY') AS DISPATCHDATE,
           a.NOCID,
@@ -46,6 +46,8 @@ router.get("/", authenticate, async (req, res) => {
           END AS PAPPROVEDSTATUS,
           NVL(a.ISPFACAPPROVAL, 'NA') AS ISPFACAPPROVAL
       FROM MASCGMSCNOC a
+      INNER JOIN MASCGMSCNOCITEMS i
+    ON i.NOCID = a.NOCID
       INNER JOIN MASACCYEARSETTINGS ay
           ON ay.ACCYRSETID = a.ACCYRSETID
       INNER JOIN MASFACILITIES f
@@ -69,7 +71,7 @@ router.get("/", authenticate, async (req, res) => {
       binds.status = String(status).trim();
     }
 
-    query += ` ORDER BY a.NOCDATE`;
+ ;
 
     const result = await db.execute(
       query,

@@ -515,7 +515,89 @@ function normalizeBatchesForReceiptQty(validBatches, parsedReceiptQty) {
     return { batches: normalized, totalShortQty };
 }
 
-async function saveReceiptItemWithConnection(connection, receiptId, payload) {
+function parseDateToYmd(dateStr) {
+    if (!dateStr) return null;
+    const trimmed = String(dateStr).trim().split('T')[0].split(' ')[0];
+    const dmyMatch = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmyMatch) {
+        const [, dd, mm, yyyy] = dmyMatch;
+        return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+    const ymdMatch = trimmed.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+    if (ymdMatch) {
+        const [, yyyy, mm, dd] = ymdMatch;
+        return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
+    }
+    return null;
+}
+
+async function getReceiptDateBounds(connection, receiptId) {
+    const res = await connection.execute(
+        `SELECT TO_CHAR(TRUNC(FacReceiptDate), 'YYYY-MM-DD') AS "receiptDateYmd",
+                TO_CHAR(TRUNC(FacReceiptDate), 'DD-MM-YYYY') AS "receiptDateStr"
+         FROM tbFacilityReceipts
+         WHERE FacReceiptID = :receiptId`,
+        { receiptId: Number(receiptId) },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+    const row = res.rows && res.rows[0];
+    return row
+        ? {
+              receiptDateYmd: row.receiptDateYmd || row.RECEIPTDATEYMD || null,
+              receiptDateStr: row.receiptDateStr || row.RECEIPTDATESTR || ''
+          }
+        : { receiptDateYmd: null, receiptDateStr: '' };
+}
+
+function formatExpiredBatchesMessage(expiredEntries, receiptDateStr) {
+    const label = expiredEntries.length > 1 ? 'Items' : 'Item';
+    const listText = expiredEntries
+        .map((e) => `${e.itemLabel} (Batch: ${e.batchNo || '-'}, Expiry Date: ${e.expDate})`)
+        .join('; ');
+    return `${label}: ${listText} | Receipt Date: ${receiptDateStr}. Please select a correct receipt date that is before the item's expiry date and try again.`;
+}
+
+async function validateBatchesNotExpired(connection, receiptId, itemId, batches, receiptDateInfo) {
+    if (!Array.isArray(batches) || batches.length === 0) return;
+    const dateInfo = receiptDateInfo || (await getReceiptDateBounds(connection, receiptId));
+    if (!dateInfo?.receiptDateYmd) return;
+
+    const expiredBatches = batches.filter((b) => {
+        const expYmd = parseDateToYmd(b?.expDate);
+        return expYmd && expYmd <= dateInfo.receiptDateYmd;
+    });
+
+    if (expiredBatches.length > 0) {
+        let itemLabel = `ItemID ${itemId}`;
+        if (Number.isFinite(Number(itemId))) {
+            const itemRes = await connection.execute(
+                `SELECT ItemCode AS "itemCode", ItemName AS "itemName" FROM masItems WHERE ItemID = :itemId`,
+                { itemId: Number(itemId) },
+                { outFormat: oracledb.OUT_FORMAT_OBJECT }
+            );
+            const itemRow = itemRes.rows && itemRes.rows[0];
+            if (itemRow) {
+                const code = itemRow.itemCode || itemRow.ITEMCODE || '';
+                const name = itemRow.itemName || itemRow.ITEMNAME || '';
+                itemLabel = code ? `${code} - ${name}`.trim() : (name || itemLabel);
+            }
+        }
+        const err = new Error(
+            formatExpiredBatchesMessage(
+                expiredBatches.map((b) => ({
+                    itemLabel,
+                    batchNo: b.batchNo,
+                    expDate: b.expDate
+                })),
+                dateInfo.receiptDateStr
+            )
+        );
+        err.statusCode = 400;
+        throw err;
+    }
+}
+
+async function saveReceiptItemWithConnection(connection, receiptId, payload, receiptDateInfo = null) {
     let { facReceiptItemId, indentItemId, itemId, receiptQty, stockLocation, batches } = payload;
 
     const parsedReceiptId = Number(receiptId);
@@ -537,6 +619,7 @@ async function saveReceiptItemWithConnection(connection, receiptId, payload) {
     const validBatches = Array.isArray(batches)
         ? batches.filter((b) => b && b.batchNo && b.mfgDate && b.expDate)
         : [];
+    await validateBatchesNotExpired(connection, parsedReceiptId, parsedItemId, validBatches, receiptDateInfo);
     const { batches: normalizedBatches, totalShortQty } = normalizeBatchesForReceiptQty(validBatches, parsedReceiptQty);
 
     if (!facReceiptItemId && Number.isFinite(parsedReceiptId) && Number.isFinite(parsedIndentItemId)) {
@@ -666,8 +749,10 @@ async function saveReceiptItemsBulk(facilityId, receiptId, items) {
         connection = await db.getConnection();
         connection.callTimeout = Math.max(connection.callTimeout || 0, 120000);
 
+        const receiptDateInfo = await getReceiptDateBounds(connection, receiptId);
+
         for (const item of itemsToSave) {
-            await saveReceiptItemWithConnection(connection, receiptId, item);
+            await saveReceiptItemWithConnection(connection, receiptId, item, receiptDateInfo);
         }
 
         await connection.commit();
@@ -885,21 +970,48 @@ async function completeFacilityReceipt(receiptId, facilityId) {
             }
         }
 
-        // Validation 4: Expiry Date Validation
+        // Validation 4: Expiry Date must be strictly greater than Receipt Date
         result = await connection.execute(
-            `SELECT r.EntryDate, rfb.ExpDate 
+            `SELECT TO_CHAR(TRUNC(r.FacReceiptDate), 'YYYY-MM-DD') AS "receiptDateYmd",
+                    TO_CHAR(TRUNC(r.FacReceiptDate), 'DD-MM-YYYY') AS "receiptDateStr",
+                    TO_CHAR(TRUNC(rfb.ExpDate), 'YYYY-MM-DD') AS "expDateYmd",
+                    TO_CHAR(TRUNC(rfb.ExpDate), 'DD/MM/YYYY') AS "expDateStr",
+                    rfb.BatchNo AS "batchNo",
+                    m.ItemCode AS "itemCode",
+                    m.ItemName AS "itemName"
              FROM tbFacilityReceipts r 
              INNER JOIN tbFacilityReceiptItems ri ON ri.FacReceiptID = r.FacReceiptID
              INNER JOIN tbFacilityReceiptBatches rfb ON rfb.FacReceiptItemID = ri.FacReceiptItemID
+             LEFT JOIN masItems m ON m.ItemID = ri.ItemID
              WHERE r.FacReceiptID = :receiptId`,
-            { receiptId }
+            { receiptId },
+            { outFormat: oracledb.OUT_FORMAT_OBJECT }
         );
-        for (let row of result.rows) {
-            const entryDate = row[0];
-            const expDate = row[1];
-            if (entryDate && expDate && expDate < entryDate) {
-                throw new Error("One or more batches are expired.");
+        const expiredEntries = [];
+        let receiptDateStrForMsg = '';
+        for (const row of result.rows || []) {
+            const receiptDateYmd = row.receiptDateYmd || row.RECEIPTDATEYMD;
+            const receiptDateStr = row.receiptDateStr || row.RECEIPTDATESTR || '';
+            const expDateYmd = row.expDateYmd || row.EXPDATEYMD;
+            const expDateStr = row.expDateStr || row.EXPDATESTR || '';
+            if (receiptDateStr && !receiptDateStrForMsg) {
+                receiptDateStrForMsg = receiptDateStr;
             }
+            if (receiptDateYmd && expDateYmd && expDateYmd <= receiptDateYmd) {
+                const code = row.itemCode || row.ITEMCODE || '';
+                const name = row.itemName || row.ITEMNAME || '';
+                const itemLabel = code ? `${code} - ${name}`.trim() : (name || 'Selected item');
+                expiredEntries.push({
+                    itemLabel,
+                    batchNo: row.batchNo || row.BATCHNO || '-',
+                    expDate: expDateStr
+                });
+            }
+        }
+        if (expiredEntries.length > 0) {
+            const err = new Error(formatExpiredBatchesMessage(expiredEntries, receiptDateStrForMsg));
+            err.statusCode = 400;
+            throw err;
         }
 
         // All validations pass, commit updates

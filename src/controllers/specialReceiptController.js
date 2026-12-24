@@ -938,7 +938,7 @@ async function saveGeneral(req, res) {
  */
 async function freezeReceipt(req, res) {
   try {
-    const { receiptId } = req.body;
+    const receiptId = req.params.receiptId || req.body?.receiptId;
     if (!receiptId || receiptId === '0') {
       return res.status(400).json({ success: false, message: 'Receipt ID is required.' });
     }
@@ -993,6 +993,96 @@ async function freezeReceipt(req, res) {
   }
 }
 
+/**
+ * 15. Delete Special Receipt (header, items, and batches)
+ */
+async function deleteReceipt(req, res) {
+  let connection;
+  try {
+    const facilityId = req.user?.facilityId;
+    if (!facilityId) {
+      return res.status(400).json({ success: false, message: 'Facility ID is required' });
+    }
+
+    const receiptIdParam = req.params.receiptId || req.body?.receiptId;
+    const receiptId = Number(receiptIdParam);
+    if (!receiptIdParam || !Number.isInteger(receiptId) || receiptId <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid Receipt ID is required.' });
+    }
+
+    connection = await db.getConnection();
+
+    const checkRes = await connection.execute(
+      `
+        SELECT FACRECEIPTID AS "receiptId", NVL(STATUS, 'I') AS "status"
+        FROM tbFacilityReceipts
+        WHERE FACRECEIPTID = :receiptId
+          AND FACILITYID = :facilityId
+          AND FACRECEIPTTYPE = 'SP'
+      `,
+      { receiptId, facilityId: Number(facilityId) },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+
+    if (!checkRes.rows || checkRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Special receipt not found.' });
+    }
+
+    const status = String(checkRes.rows[0].status || checkRes.rows[0].STATUS || 'I').toUpperCase();
+    if (status === 'C') {
+      return res.status(400).json({ success: false, message: 'Completed receipt cannot be deleted.' });
+    }
+
+    await connection.execute(
+      `
+        DELETE FROM tbFacilityReceiptBatches
+        WHERE FACReceiptItemID IN (
+          SELECT FACReceiptItemID
+          FROM tbfacilityreceiptitems
+          WHERE FACReceiptID = :receiptId
+        )
+      `,
+      { receiptId }
+    );
+
+    await connection.execute(
+      `DELETE FROM tbfacilityreceiptitems WHERE FACReceiptID = :receiptId`,
+      { receiptId }
+    );
+
+    await connection.execute(
+      `
+        DELETE FROM tbFacilityReceipts
+        WHERE FACReceiptID = :receiptId
+          AND FacilityID = :facilityId
+          AND FACReceiptType = 'SP'
+      `,
+      { receiptId, facilityId: Number(facilityId) }
+    );
+
+    await connection.commit();
+    res.json({ success: true, message: 'Receipt deleted successfully' });
+  } catch (error) {
+    console.error('Error deleting special receipt:', error);
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rbErr) {
+        console.warn('Rollback warning in deleteReceipt:', rbErr);
+      }
+    }
+    res.status(500).json({ success: false, message: error.message });
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        console.warn('Close warning in deleteReceipt:', closeErr);
+      }
+    }
+  }
+}
+
 module.exports = {
   getSpecialReceiptsList,
   getSpLocations,
@@ -1007,5 +1097,6 @@ module.exports = {
   updateBatch,
   deleteBatch,
   saveGeneral,
-  freezeReceipt
+  freezeReceipt,
+  deleteReceipt
 };

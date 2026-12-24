@@ -108,7 +108,10 @@ async function saveReceiptItem(req, res) {
         res.json({ success: true, message: 'Item saved successfully' });
     } catch (error) {
         logger.error(`Error in saveReceiptItem route=${req.originalUrl} code=${error?.code || error?.errorNum || 'N/A'}: ${error.message}`);
-        res.status(500).json({ success: false, message: 'Failed to save receipt item' });
+        res.status(error.statusCode || 500).json({
+            success: false,
+            message: error.statusCode ? error.message : 'Failed to save receipt item'
+        });
     }
 }
 
@@ -208,7 +211,7 @@ async function completeReceipt(req, res) {
         res.json(result);
     } catch (error) {
         console.error('Error completing receipt:', error);
-        res.status(500).json({
+        res.status(error.statusCode || 500).json({
             success: false,
             message: error.message || 'Failed to complete receipt.'
         });
