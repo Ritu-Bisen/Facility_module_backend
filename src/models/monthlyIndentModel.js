@@ -1655,11 +1655,13 @@ async function getFmItemsForFacility(facilityId, itemType, categoryId = 1) {
  */
 async function getWarehouseItemsForFacility(facilityId, itemType, categoryId = 1) {
   // Determine condition string based on itemType
-  let qtyCondition = '1=1'; // default for STOCK_AND_AVAILABLE
+  let qtyCondition = '1=1';
   if (itemType === 'AVAILABLE') {
     qtyCondition = '(nvl(READYQTY,0)+nvl(UQQTY,0)+nvl(IWHPIPQTY,0)+nvl(PIPELINEQTY,0)) > 0';
   } else if (itemType === 'STOCKOUT') {
     qtyCondition = '(nvl(READYQTY,0)+nvl(UQQTY,0)+nvl(IWHPIPQTY,0)+nvl(PIPELINEQTY,0)) <= 0';
+  } else if (itemType === 'STOCK_AND_AVAILABLE') {
+    qtyCondition = '(nvl(l.READYQTY,0) > 0 and nvl(facstock.itemstock,0) = 0)';
   }
 
   const query = `

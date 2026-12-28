@@ -107,13 +107,15 @@ async function getHeaderInfo(issueId) {
 }
 
 async function getMultiple(itemId) {
-    const query = "select Multiple from masitems where itemid=:itemId union select Multiple from lpmasitems where lpitemid=:itemId";
+    const query = "select NVL(Multiple, 1) as Multiple from masitems where itemid=:itemId union select NVL(Multiple, 1) as Multiple from lpmasitems where lpitemid=:itemId";
     const result = await db.execute(query, { itemId });
     if (result.rows.length > 0) {
         const row = result.rows[0];
-        return Array.isArray(row) ? row[0] : (row.MULTIPLE ?? row.multiple ?? 0);
+        const raw = Array.isArray(row) ? row[0] : (row.MULTIPLE ?? row.multiple);
+        const parsed = Number(raw);
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
     }
-    return 0;
+    return 1;
 }
 
 /**

@@ -44,8 +44,9 @@ exports.getIndentDetail = async (req, res) => {
 exports.getItemsForFacility = async (req, res) => {
     try {
         const { facilityId } = req.query;
+        const receiverFacilityId = req.user?.facilityId || null;
         if (!facilityId) return res.status(400).json({ success: false, message: 'facilityId is required' });
-        const items = await model.getItemsForFacility(facilityId);
+        const items = await model.getItemsForFacility(facilityId, receiverFacilityId);
         res.json({ success: true, data: items });
     } catch (error) {
         console.error('Error in getItemsForFacility:', error);

@@ -158,4 +158,69 @@ describe('DAO Annual Indent Approve All Items', () => {
       db.execute = origExecute;
     }
   });
+
+  it('freezeDaoIndent blocks freeze until all items of all facilities under the DAO have CMHOAPRSTATUS = Y', async () => {
+    const origGetConnection = db.getConnection;
+    const queries = [];
+
+    db.getConnection = async () => ({
+      async execute(sql) {
+        queries.push(sql);
+        if (sql.includes('count(distinct a.facilityid) as cnt')) return { rows: [{ CNT: 4 }] };
+        if (sql.includes('select count(facilityid) as cnt')) return { rows: [{ CNT: 4 }] };
+        if (sql.includes('sum(totAIcnt) as totAIcnt')) return { rows: [{ TOTAICNT: 10, CHCAPROVCNT: 8 }] };
+        if (sql.includes("CMHOAPRSTATUS is null or a.CMHOAPRSTATUS <> 'Y'")) {
+          return {
+            rows: [
+              { ITEMID: 1, FACILITYID: 23001, FACILITYNAME: 'Govt.Ayurveda Dispensary Akalvara', ITEMCODE: 'AGA1' },
+              { ITEMID: 2, FACILITYID: 23002, FACILITYNAME: 'Govt.Ayurveda Dispensary Raniparteva', ITEMCODE: 'AGA2' }
+            ]
+          };
+        }
+        return { rowsAffected: 0, rows: [] };
+      },
+      async rollback() {},
+      async close() {}
+    });
+
+    try {
+      const result = await daoAnnualIndentModel.freezeDaoIndent(23633, 548);
+      assert.equal(result.success, false);
+      assert.equal(result.validationError, 'ITEMS_NOT_APPROVED');
+      assert.equal(result.pendingItemsCount, 2);
+      assert.match(result.detail, /Govt\.Ayurveda Dispensary Akalvara: AGA1/);
+      assert.ok(!queries.some(q => /set\s+CMHOAPPROVE\s*=\s*'C'/i.test(q)), 'Freeze update must not run when unapproved items remain');
+      const approvedCheckSql = queries.find(q => q.includes('sum(totAIcnt) as totAIcnt'));
+      assert.match(approvedCheckSql, /a\.CMHOAPRSTATUS\s*=\s*'Y'/i);
+    } finally {
+      db.getConnection = origGetConnection;
+    }
+  });
+
+  it('freezeDaoIndent succeeds only when all facilities submitted and all items have CMHOAPRSTATUS = Y', async () => {
+    const origGetConnection = db.getConnection;
+    const queries = [];
+
+    db.getConnection = async () => ({
+      async execute(sql) {
+        queries.push(sql);
+        if (sql.includes('count(distinct a.facilityid) as cnt')) return { rows: [{ CNT: 4 }] };
+        if (sql.includes('select count(facilityid) as cnt')) return { rows: [{ CNT: 4 }] };
+        if (sql.includes('sum(totAIcnt) as totAIcnt')) return { rows: [{ TOTAICNT: 10, CHCAPROVCNT: 10 }] };
+        if (/set\s+CMHOAPPROVE\s*=\s*'C'/i.test(sql)) return { rowsAffected: 4 };
+        return { rows: [] };
+      },
+      async rollback() {},
+      async close() {}
+    });
+
+    try {
+      const result = await daoAnnualIndentModel.freezeDaoIndent(23633, 548);
+      assert.equal(result.success, true);
+      assert.equal(result.count, 4);
+      assert.ok(queries.some(q => /set\s+CMHOAPPROVE\s*=\s*'C'/i.test(q)));
+    } finally {
+      db.getConnection = origGetConnection;
+    }
+  });
 });

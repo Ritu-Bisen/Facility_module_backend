@@ -158,6 +158,41 @@ async function completeIndent(indentId) {
     return true;
 }
 
+function buildFacilityStockSubquery(facilityBindName, aliasSuffix = '2') {
+    return `
+        SELECT
+            i${aliasSuffix}.itemid,
+            SUM(
+                CASE
+                    WHEN b${aliasSuffix}.QASTATUS = '1'
+                    THEN NVL(b${aliasSuffix}.ABSRQTY,0) - NVL(iq${aliasSuffix}.ISSUEQTY,0)
+                    ELSE 0
+                END
+            ) AS stockQty
+        FROM tbfacilityreceiptbatches b${aliasSuffix}
+        INNER JOIN tbfacilityreceiptitems i${aliasSuffix} ON b${aliasSuffix}.facreceiptitemid = i${aliasSuffix}.facreceiptitemid
+        INNER JOIN tbfacilityreceipts t${aliasSuffix}     ON t${aliasSuffix}.facreceiptid = i${aliasSuffix}.facreceiptid
+        LEFT JOIN (
+            SELECT fs${aliasSuffix}.facilityid, fsi${aliasSuffix}.itemid, ftbo${aliasSuffix}.inwno,
+                   SUM(NVL(ftbo${aliasSuffix}.issueqty,0)) AS issueqty
+            FROM   tbfacilityissues fs${aliasSuffix}
+            INNER  JOIN tbfacilityissueitems fsi${aliasSuffix} ON fsi${aliasSuffix}.issueid = fs${aliasSuffix}.issueid
+            INNER  JOIN tbfacilityoutwards ftbo${aliasSuffix}  ON ftbo${aliasSuffix}.issueitemid = fsi${aliasSuffix}.issueitemid
+            WHERE  fs${aliasSuffix}.status = 'C'
+              AND  fs${aliasSuffix}.facilityid = :${facilityBindName}
+            GROUP  BY fs${aliasSuffix}.facilityid, fsi${aliasSuffix}.itemid, ftbo${aliasSuffix}.inwno
+        ) iq${aliasSuffix}
+            ON iq${aliasSuffix}.facilityid = t${aliasSuffix}.facilityid
+           AND iq${aliasSuffix}.itemid     = i${aliasSuffix}.itemid
+           AND iq${aliasSuffix}.inwno      = b${aliasSuffix}.inwno
+        WHERE t${aliasSuffix}.status = 'C'
+          AND (b${aliasSuffix}.whissueblock = 0 OR b${aliasSuffix}.whissueblock IS NULL)
+          AND b${aliasSuffix}.expdate > SYSDATE
+          AND t${aliasSuffix}.facilityid = :${facilityBindName}
+        GROUP BY i${aliasSuffix}.itemid
+    `;
+}
+
 // ─── Get full indent detail (header + saved items) for edit mode ──────────────
 async function getIndentDetail(indentId) {
     // Header
@@ -181,6 +216,7 @@ async function getIndentDetail(indentId) {
     `;
     const headerResult = await db.execute(headerQuery, { indentId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     const header = (headerResult.rows || [])[0] || null;
+    const receiverFacilityId = header ? header.FacilityID : null;
 
     // Saved items
     const itemsQuery = `
@@ -189,6 +225,8 @@ async function getIndentDetail(indentId) {
             d.REQUESTEDQTY  AS "requestedQty",
             d.APPROVEDQTY   AS "approvedQty",
             d.FACSTOCK      AS "facStock",
+            NVL(d.STOCKINHAND, 0) AS "stockInHand",
+            NVL(rec.stockQty, 0)  AS "liveReceiverStock",
             d.STATUS        AS "status",
             CASE WHEN mi.EDLITEMCODE IS NOT NULL THEN mi.EDLITEMCODE ELSE mi.ITEMCODE END AS "itemCode",
             mi.ITEMNAME     AS "itemName",
@@ -201,17 +239,19 @@ async function getIndentDetail(indentId) {
         INNER JOIN vmasitems mi     ON mi.ITEMID     = d.ITEMID
         LEFT  JOIN masitemtypes ty  ON ty.ITEMTYPEID = mi.ITEMTYPEID
         LEFT  JOIN mv_masitems mvm  ON mvm.ITEMCODE  = mi.EDLITEMCODE
+        LEFT  JOIN (${buildFacilityStockSubquery('receiverFacilityId', 'rec')}) rec
+            ON rec.itemid = d.ITEMID
         WHERE d.INDENTID = :indentId
         ORDER BY mi.ITEMNAME
     `;
-    const itemsResult = await db.execute(itemsQuery, { indentId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const itemsResult = await db.execute(itemsQuery, { indentId, receiverFacilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     const items = itemsResult.rows || [];
 
     return { header, items };
 }
 
 // ─── Get items in stock for a facility (used to populate item rows) ──────────
-async function getItemsForFacility(facilityId) {
+async function getItemsForFacility(facilityId, receiverFacilityId = null) {
     const query = `
         SELECT
             mi.ITEMID                                         AS "itemId",
@@ -231,7 +271,8 @@ async function getItemsForFacility(facilityId) {
                     THEN NVL(b.ABSRQTY,0) - NVL(iq.ISSUEQTY,0)
                     ELSE 0
                 END
-            )                                                 AS "facilityStock"
+            )                                                 AS "facilityStock",
+            NVL(rec.stockQty, 0)                              AS "receiverStock"
         FROM tbfacilityreceiptbatches b
         INNER JOIN tbfacilityreceiptitems i   ON b.facreceiptitemid = i.facreceiptitemid
         INNER JOIN tbfacilityreceipts t       ON t.facreceiptid = i.facreceiptid
@@ -245,18 +286,21 @@ async function getItemsForFacility(facilityId) {
             INNER  JOIN tbfacilityissueitems fsi  ON fsi.issueid = fs.issueid
             INNER  JOIN tbfacilityoutwards ftbo   ON ftbo.issueitemid = fsi.issueitemid
             WHERE  fs.status = 'C'
+              AND  fs.facilityid = :facilityId
             GROUP  BY fs.facilityid, fsi.itemid, ftbo.inwno
         ) iq
             ON iq.facilityid = t.facilityid
            AND iq.itemid     = i.itemid
            AND iq.inwno      = b.inwno
+        LEFT  JOIN (${buildFacilityStockSubquery('receiverFacilityId', 'rec')}) rec
+            ON rec.itemid = mi.itemid
         WHERE t.status = 'C'
           AND (b.whissueblock = 0 OR b.whissueblock IS NULL)
           AND b.expdate > SYSDATE
           AND t.facilityid = :facilityId
         GROUP BY
             mi.ITEMID, mi.ITEMCODE, mi.EDLITEMCODE, mi.ITEMNAME,
-            mi.STRENGTH1, mi.UNIT, ty.ITEMTYPENAME, mi.UNITCOUNT, mvm.EDLTYPE2025
+            mi.STRENGTH1, mi.UNIT, ty.ITEMTYPENAME, mi.UNITCOUNT, mvm.EDLTYPE2025, rec.stockQty
         HAVING SUM(
             CASE
                 WHEN b.QASTATUS = '1'
@@ -266,7 +310,7 @@ async function getItemsForFacility(facilityId) {
         ) > 0
         ORDER BY mi.ITEMNAME
     `;
-    const result = await db.execute(query, { facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(query, { facilityId, receiverFacilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     return result.rows || [];
 }
 

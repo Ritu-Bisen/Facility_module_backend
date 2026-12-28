@@ -48,6 +48,7 @@ const getHeaderInfo = async (req, res) => {
                     issueNo: issueNo,
                     issueDate: issueDate,
                     requestBy: requestBy,
+                    issueEdl: issueHeader.IssueEDL,
                     status: issueHeader.Status
                 } : null
             }
@@ -86,25 +87,37 @@ const saveIssueHeader = async (req, res) => {
     try {
         const facilityId = req.user.facilityId;
         const { nocId } = req.params;
-        let { issueNo, issueDate, requestBy, toFacilityId } = req.body;
+        let { issueId, issueNo, issueDate, requestBy, toFacilityId } = req.body;
+
+        if (!issueDate) {
+            return res.status(400).json({ success: false, message: 'Issue date is required.' });
+        }
+        if (!requestBy || !String(requestBy).trim()) {
+            return res.status(400).json({ success: false, message: 'Remarks is required.' });
+        }
+        const todayStr = new Date().toISOString().split('T')[0];
+        if (String(issueDate).substring(0, 10) > todayStr) {
+            return res.status(400).json({ success: false, message: 'Issue date cannot be greater than today.' });
+        }
         
-        if (issueNo === 'AUTO GENERATED' || !issueNo) {
+        if (!issueNo || String(issueNo).toUpperCase() === 'AUTO GENERATED') {
             issueNo = await model.generateIssueNo(facilityId);
         }
         
-        const issueId = await model.saveIssueHeader({
+        const savedIssueId = await model.saveIssueHeader({
+            issueId,
             facilityId,
             issueNo,
-            issueDate,
+            issueDate: String(issueDate).substring(0, 10),
             toFacilityId,
-            requestBy,
+            requestBy: String(requestBy).trim(),
             facIndentId: nocId
         });
         
-        res.json({ success: true, data: { issueId, issueNo } });
+        res.json({ success: true, data: { issueId: savedIssueId, issueNo } });
     } catch (error) {
         console.error('Error in saveIssueHeader:', error);
-        res.status(500).json({ success: false, message: 'Failed to save header' });
+        res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Failed to save header' });
     }
 };
 
@@ -141,7 +154,7 @@ const saveIssueItem = async (req, res) => {
         res.json({ success: true, data: { issueItemId: id } });
     } catch (error) {
         console.error('Error in saveIssueItem:', error);
-        res.status(500).json({ success: false, message: error.message || 'Failed to save item' });
+        res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Failed to save item' });
     }
 };
 
@@ -158,21 +171,21 @@ const deleteIssueItem = async (req, res) => {
 
 const completeIssue = async (req, res) => {
     try {
-        const result = await model.completeIssue(req.params.issueId);
-        res.json({ success: true, message: 'Issue completed successfully' });
+        await model.completeIssue(req.params.issueId);
+        res.json({ success: true, message: 'Status changed successfully' });
     } catch (error) {
         console.error('completeIssue error:', error);
-        res.status(500).json({ success: false, message: 'Failed to complete issue' });
+        res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Failed to complete issue' });
     }
 };
 
 const deleteIssueHeader = async (req, res) => {
     try {
         await model.deleteIssueHeader(req.params.issueId);
-        res.json({ success: true, message: 'Issue deleted successfully' });
+        res.json({ success: true, message: 'Deleted successfully' });
     } catch (error) {
         console.error('deleteIssueHeader error:', error);
-        res.status(500).json({ success: false, message: 'Failed to delete issue' });
+        res.status(error.statusCode || 500).json({ success: false, message: error.message || 'Failed to delete issue' });
     }
 };
 

@@ -87,3 +87,39 @@ test('wardIssueModel.getIncompleteIssue', async (t) => {
     assert.match(capturedSql, /TRUNC\(SYSDATE\) BETWEEN TRUNC\(m1\.StartDate\) AND TRUNC\(m1\.EndDate\)/i);
   });
 });
+
+test('wardIssue multiple defaults to 1 when Multiple is null or missing', async (t) => {
+  await t.test('wardIssueModel.getMultiple returns 1 when DB row has null or no rows', async (st) => {
+    st.mock.method(db, 'execute', async () => ({ rows: [[null]] }));
+    assert.strictEqual(await wardIssueModel.getMultiple(501), 1);
+
+    st.mock.method(db, 'execute', async () => ({ rows: [] }));
+    assert.strictEqual(await wardIssueModel.getMultiple(501), 1);
+  });
+
+  await t.test('wardIssueController.saveIssueItem treats null multiple as 1 and saves integer qty', async (st) => {
+    const wardIssueController = require('../src/controllers/wardIssueController');
+    st.mock.method(wardIssueModel, 'getMultiple', async () => null);
+    st.mock.method(wardIssueModel, 'checkDuplicateItem', async () => false);
+    st.mock.method(wardIssueModel, 'addIssueItem', async () => 321);
+    st.mock.method(wardIssueModel, 'updateFacilityAllotQtyOP', async () => {});
+
+    let statusCode = 200;
+    let body = null;
+    await wardIssueController.saveIssueItem(
+      {
+        params: { id: '99' },
+        user: { facilityId: 23421 },
+        body: { itemId: 501, curStock: 50, allotted: 50, issueQty: 50, issueItemId: 0 },
+      },
+      {
+        status(code) { statusCode = code; return this; },
+        json(payload) { body = payload; return this; },
+      }
+    );
+
+    assert.strictEqual(statusCode, 200);
+    assert.strictEqual(body.message, 'Saved Successfully');
+    assert.strictEqual(body.issueItemId, 321);
+  });
+});

@@ -116,6 +116,19 @@ async function getIssueItems(req, res) {
     }
 }
 
+/**
+ * Validate issue quantity against item multiple (defaults to 1 when Multiple is null/missing/non-positive).
+ */
+async function validateIssueQtyMultiple(itemId, issueQty) {
+    const rawMultiple = Number(await wardIssueModel.getMultiple(itemId));
+    const multiple = Number.isFinite(rawMultiple) && rawMultiple > 0 ? rawMultiple : 1;
+    const qty = Number(issueQty);
+    if (!Number.isFinite(qty) || qty <= 0 || qty % multiple !== 0) {
+        return `Enter Quantity Should be Multiple of ${multiple}`;
+    }
+    return null;
+}
+
 async function saveIssueItem(req, res) {
     try {
         const { id } = req.params; // issueId
@@ -123,9 +136,9 @@ async function saveIssueItem(req, res) {
         data.issueId = id;
 
         // Validations
-        const multiple = await wardIssueModel.getMultiple(data.itemId);
-        if (data.issueQty % multiple !== 0 || data.issueQty == 0) {
-            return res.status(400).json({ error: `Enter Quantity Should be Multiple of ${multiple}` });
+        const multipleError = await validateIssueQtyMultiple(data.itemId, data.issueQty);
+        if (multipleError) {
+            return res.status(400).json({ error: multipleError });
         }
 
         if (!data.issueItemId || data.issueItemId == 0) {
@@ -181,9 +194,9 @@ async function updateIssueItem(req, res) {
         data.issueItemId = issueItemId;
 
         // Validations
-        const multiple = await wardIssueModel.getMultiple(data.itemId);
-        if (data.issueQty % multiple !== 0 || data.issueQty == 0) {
-            return res.status(400).json({ error: `Enter Quantity Should be Multiple of ${multiple}` });
+        const multipleError = await validateIssueQtyMultiple(data.itemId, data.issueQty);
+        if (multipleError) {
+            return res.status(400).json({ error: multipleError });
         }
 
         const curStockVal = parseFloat(data.curStock || 0);

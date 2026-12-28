@@ -3,51 +3,96 @@ const oracledb = require('oracledb');
 
 async function getTransfers(facilityId, accYrSetId, status) {
     let statusClause = '';
-    const binds = { facilityId, accYrSetId };
+    const binds = {
+        facilityId: Number(facilityId),
+        accYrSetId: Number(accYrSetId)
+    };
 
-    if (status && status !== 'All') {
-        const statusMap = { Incomplete: 'I', Completed: 'C' };
-        const dbStatus = statusMap[status] || status;
-        statusClause = `AND NVL(i.Status, 'I') = :status`;
-        binds.status = dbStatus;
+    const normalizedStatus = String(status || '0').trim();
+    if (normalizedStatus === 'I' || normalizedStatus === 'IR' || normalizedStatus === 'Incomplete') {
+        statusClause = `AND NVL(a.Status, 'I') = 'I'`;
+    } else if (normalizedStatus === 'C' || normalizedStatus === 'CR' || normalizedStatus === 'Completed') {
+        statusClause = `AND NVL(a.Status, 'I') = 'C'`;
     }
 
     const query = `
         SELECT 
-            f.FacilityName as "facilityname",
-            i.FacilityID as "fromfacilityid",
-            NULL as "DispatchNo",
-            NULL as "DispatchDate",
-            NVL(i.FacIndentID, 0) as "NOCID",
-            NVL(a.IndentNo, '—') as "NOCNumber",
-            NVL(TO_CHAR(a.IndentDate, 'DD-MM-YYYY'), '—') as "NOCDATE",
-            CASE NVL(i.Status, 'I')
+            f.facilityname                         AS "facilityname",
+            a.fromfacilityid                       AS "fromfacilityid",
+            a.DispatchNo                           AS "DispatchNo",
+            TO_CHAR(a.DispatchDate, 'DD-MM-YYYY')  AS "DispatchDate",
+            a.indentid                             AS "NOCID",
+            a.indentNo                             AS "NOCNumber",
+            TO_CHAR(a.indentdate, 'DD-MM-YYYY')    AS "NOCDATE",
+            CASE a.Status
+                WHEN 'A' THEN 'Approved'
                 WHEN 'I' THEN 'Incomplete'
-                WHEN 'IN' THEN 'Incomplete'
+                WHEN 'S' THEN 'Sent for Approval'
                 WHEN 'C' THEN 'Completed'
-                ELSE 'Completed'
-            END as "statusR",
-            NVL(i.Status, 'I') as "Status",
-            c.AccYear as "AccYear",
-            i.TOFACILITYID as "facilityid",
-            c.AccYrSetID as "accyrsetid",
-            i.IssueID as "issueid",
-            i.IssueNo as "ISSUENO",
-            TO_CHAR(i.IssueDate, 'DD-MM-YYYY') as "ISSUEDATE"
-        FROM tbFacilityIssues i
-        LEFT OUTER JOIN MASFACTRANSFERS a ON a.IndentID = i.FacIndentID
-        INNER JOIN masAccYearSettings c ON TRUNC(i.IssueDate) BETWEEN c.StartDate AND NVL(c.EndDate, SYSDATE + 1000)
-        INNER JOIN masFacilities f ON f.FacilityID = i.TOFACILITYID
-        WHERE i.ISSUETYPE = 'SH'
-          AND i.FacilityID = :facilityId 
-          AND c.AccYrSetID = :accYrSetId
+                WHEN 'D' THEN 'Deleted'
+            END                                    AS "statusR",
+            NVL(a.Status, 'I')                     AS "Status",
+            c.AccYear                              AS "AccYear",
+            a.facilityid                           AS "facilityid",
+            a.accyrsetid                           AS "accyrsetid",
+            NVL(i.issueid, 0)                      AS "issueid",
+            i.ISSUENO                              AS "ISSUENO",
+            TO_CHAR(i.ISSUEDATE, 'DD-MM-YYYY')     AS "ISSUEDATE",
+            NVL(i.STATUS, 'IN')                    AS "IssueStatus"
+        FROM MASFACTRANSFERS a
+        INNER JOIN masaccyearsettings c ON a.accyrsetid = c.accyrsetid
+        INNER JOIN masfacilities f ON f.facilityid = a.facilityid
+        LEFT OUTER JOIN tbfacilityissues i ON i.facindentid = a.indentid
+        WHERE 1=1
+          AND f.facilitytypeid = 377
+          AND a.fromfacilityid = :facilityId
+          AND a.accyrsetid = :accYrSetId
           ${statusClause}
-        ORDER BY i.IssueID DESC
+        ORDER BY a.indentdate, i.issueid
     `;
 
     try {
         const result = await db.execute(query, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-        return result.rows || [];
+        const rows = result.rows || [];
+
+        const grouped = new Map();
+        for (const r of rows) {
+            const nocId = r.NOCID ?? r.nocid;
+            if (!grouped.has(nocId)) {
+                grouped.set(nocId, {
+                    facilityname: r.facilityname ?? r.FACILITYNAME,
+                    fromfacilityid: r.fromfacilityid ?? r.FROMFACILITYID,
+                    DispatchNo: r.DispatchNo ?? r.DISPATCHNO,
+                    DispatchDate: r.DispatchDate ?? r.DISPATCHDATE,
+                    NOCID: nocId,
+                    NOCNumber: r.NOCNumber ?? r.NOCNUMBER,
+                    NOCDATE: r.NOCDATE ?? r.nocdate,
+                    statusR: r.statusR ?? r.STATUSR,
+                    Status: r.Status ?? r.STATUS,
+                    AccYear: r.AccYear ?? r.ACCYEAR,
+                    facilityid: r.facilityid ?? r.FACILITYID,
+                    accyrsetid: r.accyrsetid ?? r.ACCYRSETID,
+                    issueid: Number(r.issueid ?? r.ISSUEID ?? 0),
+                    ISSUENO: r.ISSUENO ?? r.issueno ?? null,
+                    ISSUEDATE: r.ISSUEDATE ?? r.issuedate ?? null,
+                    IssueStatus: r.IssueStatus ?? r.ISSUESTATUS ?? null,
+                    issues: []
+                });
+            }
+
+            const issueId = Number(r.issueid ?? r.ISSUEID ?? 0);
+            if (issueId > 0) {
+                grouped.get(nocId).issues.push({
+                    IssueID: issueId,
+                    NOCID: nocId,
+                    ISSUENO: r.ISSUENO ?? r.issueno ?? '',
+                    ISSUEDATE: r.ISSUEDATE ?? r.issuedate ?? '',
+                    Status: r.IssueStatus ?? r.ISSUESTATUS ?? 'IN'
+                });
+            }
+        }
+
+        return Array.from(grouped.values());
     } catch (err) {
         console.error("Error executing getTransfers query.", err);
         throw err;
@@ -185,7 +230,29 @@ async function saveIssueHeader(data) {
     let connection;
     try {
         connection = await db.getConnection();
-        
+
+        if (data.issueId && Number(data.issueId) > 0) {
+            const updateQuery = `
+                UPDATE tbFacilityIssues
+                SET TOFACILITYID = :toFacilityId,
+                    FacilityID = :facilityId,
+                    IssueNo = :issueNo,
+                    IssueDate = TO_DATE(:issueDate, 'YYYY-MM-DD'),
+                    WRequestBy = :requestBy,
+                    IssueEDL = 1
+                WHERE IssueID = :issueId
+            `;
+            await connection.execute(updateQuery, {
+                toFacilityId: Number(data.toFacilityId),
+                facilityId: Number(data.facilityId),
+                issueNo: data.issueNo,
+                issueDate: data.issueDate,
+                requestBy: data.requestBy || '',
+                issueId: Number(data.issueId)
+            }, { autoCommit: true });
+            return Number(data.issueId);
+        }
+
         const query = `
             INSERT INTO tbFacilityIssues 
             (FacilityID, IssueNo, IssueDate, TOFACILITYID, WRequestBy, ISSUETYPE, IssueEDL, FacIndentID) 
@@ -194,12 +261,12 @@ async function saveIssueHeader(data) {
         `;
         
         const binds = {
-            facilityId: data.facilityId,
+            facilityId: Number(data.facilityId),
             issueNo: data.issueNo,
             issueDate: data.issueDate,
-            toFacilityId: data.toFacilityId,
+            toFacilityId: Number(data.toFacilityId),
             requestBy: data.requestBy || '',
-            facIndentId: data.facIndentId,
+            facIndentId: Number(data.facIndentId),
             newId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
         };
         
@@ -303,7 +370,7 @@ async function generateDirectIssueNo(data) {
 }
 
 async function getItemsForIndent(nocId, issueId, facilityId) {
-    const issueIdFilter = issueId || 0;
+    const issueIdFilter = Number(issueId || 0);
     
     const query = `
         SELECT 
@@ -360,12 +427,75 @@ async function getItemsForIndent(nocId, issueId, facilityId) {
     `;
     
     try {
-        const result = await db.execute(query, { nocId, issueIdFilter, facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-        return result.rows || [];
+        const result = await db.execute(query, { nocId: Number(nocId), issueIdFilter, facilityId: Number(facilityId) }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+        const items = result.rows || [];
+
+        const batchesByIssueItemId = new Map();
+        if (issueIdFilter > 0) {
+            const batchesQuery = `
+                SELECT
+                    tbi.IssueItemID                         AS "IssueItemID",
+                    ri.FacReceiptItemID                     AS "FacReceiptItemID",
+                    rb.BatchNo                              AS "BatchNo",
+                    TO_CHAR(rb.MfgDate, 'DD-MM-YYYY')       AS "MfgDate",
+                    TO_CHAR(rb.ExpDate, 'DD-MM-YYYY')       AS "ExpDate",
+                    NVL(a.IssueQty, 0)                      AS "IssueQty",
+                    rb.Inwno                                AS "Inwno",
+                    NVL(mr.locationno, rb.StockLocation)    AS "StockLocation"
+                FROM tbfacilityoutwards a
+                INNER JOIN tbfacilityissueitems tbi ON tbi.issueitemid = a.issueitemid
+                INNER JOIN tbfacilityissues tb ON tb.issueid = tbi.issueid
+                INNER JOIN tbFacilityReceiptBatches rb ON rb.inwno = a.inwno AND rb.facreceiptitemid = a.facreceiptitemid
+                INNER JOIN tbfacilityreceiptitems ri ON ri.facreceiptitemid = rb.facreceiptitemid
+                LEFT OUTER JOIN masracks mr ON TO_CHAR(mr.rackid) = rb.StockLocation
+                WHERE tb.FacilityID = :facilityId
+                  AND tbi.IssueID = :issueIdFilter
+                ORDER BY rb.expdate
+            `;
+            const batchesResult = await db.execute(
+                batchesQuery,
+                { facilityId: Number(facilityId), issueIdFilter },
+                { outFormat: oracledb.OUT_FORMAT_OBJECT }
+            );
+            for (const b of (batchesResult.rows || [])) {
+                const key = String(b.IssueItemID ?? b.ISSUEITEMID);
+                if (!batchesByIssueItemId.has(key)) {
+                    batchesByIssueItemId.set(key, []);
+                }
+                batchesByIssueItemId.get(key).push({
+                    FacReceiptItemID: b.FacReceiptItemID ?? b.FACRECEIPTITEMID,
+                    BatchNo: b.BatchNo ?? b.BATCHNO,
+                    MfgDate: b.MfgDate ?? b.MFGDATE,
+                    ExpDate: b.ExpDate ?? b.EXPDATE,
+                    IssueQty: Number(b.IssueQty ?? b.ISSUEQTY ?? 0),
+                    Inwno: b.Inwno ?? b.INWNO,
+                    StockLocation: b.StockLocation ?? b.STOCKLOCATION ?? ''
+                });
+            }
+        }
+
+        return items.map((it) => ({
+            ...it,
+            batches: it.IssueItemID ? (batchesByIssueItemId.get(String(it.IssueItemID)) || []) : []
+        }));
     } catch (err) {
         console.error("Error executing getItemsForIndent query:", err);
         throw err;
     }
+}
+
+async function getMultiple(connection, itemId) {
+    const query = `
+        SELECT Multiple FROM masitems WHERE itemid = :itemId
+        UNION
+        SELECT Multiple FROM lpmasitems WHERE lpitemid = :itemId
+    `;
+    const result = await connection.execute(query, { itemId: Number(itemId) });
+    if (result.rows && result.rows.length > 0) {
+        const row = result.rows[0];
+        return Number(Array.isArray(row) ? row[0] : (row.MULTIPLE ?? row.multiple ?? 0)) || 0;
+    }
+    return 0;
 }
 
 async function saveIssueItem(data) {
@@ -373,9 +503,39 @@ async function saveIssueItem(data) {
     try {
         connection = await db.getConnection();
         
+        const issueQtyNum = Number(data.issueQty || 0);
+        const curStockNum = Number(data.curStock || 0);
+        if (issueQtyNum <= 0) {
+            const err = new Error('Please enter a valid Issue Quantity greater than 0.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const multiple = await getMultiple(connection, data.itemId);
+        if (multiple > 0 && issueQtyNum % multiple !== 0) {
+            const err = new Error(`Enter Quantity Should be Multiple of ${multiple}`);
+            err.statusCode = 400;
+            throw err;
+        }
+        if (issueQtyNum > curStockNum) {
+            const err = new Error('Allotted Stock should not be Greater Than Current Stock.');
+            err.statusCode = 400;
+            throw err;
+        }
+
         let issueItemId = data.issueItemId;
         
         if (!issueItemId || issueItemId == '0') {
+            const dupRes = await connection.execute(
+                'SELECT COUNT(1) FROM tbFacilityIssueItems WHERE IssueID = :issueId AND ItemID = :itemId',
+                { issueId: Number(data.issueId), itemId: Number(data.itemId) }
+            );
+            const dupCount = Number(dupRes.rows?.[0]?.[0] || 0);
+            if (dupCount > 0) {
+                const err = new Error('Item already exists in this issue.');
+                err.statusCode = 400;
+                throw err;
+            }
+
             const query = `
                 INSERT INTO tbFacilityIssueItems 
                 (IssueID, ItemID, CurrentStock, Allotted, IssueQty) 
@@ -384,11 +544,11 @@ async function saveIssueItem(data) {
             `;
             
             const binds = {
-                issueId: data.issueId,
-                itemId: data.itemId,
-                curStock: data.curStock,
-                allotted: data.allotted,
-                issueQty: data.issueQty,
+                issueId: Number(data.issueId),
+                itemId: Number(data.itemId),
+                curStock: curStockNum,
+                allotted: Number(data.allotted || 0),
+                issueQty: issueQtyNum,
                 newId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
             };
             
@@ -402,19 +562,17 @@ async function saveIssueItem(data) {
                 WHERE IssueItemID = :issueItemId
             `;
             const binds = {
-                issueId: data.issueId,
-                itemId: data.itemId,
-                curStock: data.curStock,
-                allotted: data.allotted,
-                issueQty: data.issueQty,
-                issueItemId: issueItemId
+                issueId: Number(data.issueId),
+                itemId: Number(data.itemId),
+                curStock: curStockNum,
+                allotted: Number(data.allotted || 0),
+                issueQty: issueQtyNum,
+                issueItemId: Number(issueItemId)
             };
             await connection.execute(query, binds, { autoCommit: true });
         }
         
-        // Also need to generate tbFacilityOutwards allocation for batches (using GenFunctions.Stock.UpdateFacilityAllotQtyOPMRDB equivalent)
-        // Since we are mocking/approximating this backend complexity for React conversion:
-        await generateOutwards(connection, data.facilityId, data.itemId, data.issueQty, issueItemId);
+        await generateOutwards(connection, data.facilityId, data.itemId, issueQtyNum, issueItemId);
         
         return issueItemId;
     } catch (error) {
@@ -432,16 +590,14 @@ async function saveIssueItem(data) {
 }
 
 async function generateOutwards(connection, facilityId, itemId, issueQty, issueItemId) {
-    // Basic FIFO logic for tbFacilityOutwards
-    
     // Clear old outwards for this item
-    await connection.execute(`DELETE FROM tbFacilityOutwards WHERE IssueItemID = :issueItemId`, { issueItemId });
+    await connection.execute(`DELETE FROM tbFacilityOutwards WHERE IssueItemID = :issueItemId`, { issueItemId }, { autoCommit: true });
     
     if (issueQty <= 0) return;
     
-    // Find available batches
+    // Find available batches in FEFO order
     const query = `
-        SELECT rb.Inwno, rb.FacReceiptItemID, (rb.AbsRqty - NVL(x.issueQty, 0)) as AvailQty
+        SELECT rb.Inwno, rb.FacReceiptItemID, (NVL(rb.AbsRqty, 0) - NVL(x.issueQty, 0)) as AvailQty
         FROM tbFacilityReceiptBatches rb
         INNER JOIN tbfacilityreceiptitems i ON rb.FACreceiptitemid = i.FACreceiptitemid
         INNER JOIN tbfacilityreceipts r ON r.FACreceiptid = i.FACreceiptid
@@ -456,12 +612,14 @@ async function generateOutwards(connection, facilityId, itemId, issueQty, issueI
         WHERE i.itemid = :itemId
           AND r.FacilityID = :facilityId
           AND r.status = 'C'
+          AND rb.qastatus = 1
+          AND (rb.Whissueblock = 0 OR rb.Whissueblock IS NULL)
           AND (rb.ExpDate >= SYSDATE OR rb.ExpDate IS NULL)
-          AND (rb.AbsRqty - NVL(x.issueQty, 0)) > 0
+          AND (NVL(rb.AbsRqty, 0) - NVL(x.issueQty, 0)) > 0
         ORDER BY rb.ExpDate ASC
     `;
     
-    const result = await connection.execute(query, { facilityId, itemId });
+    const result = await connection.execute(query, { facilityId: Number(facilityId), itemId: Number(itemId) });
     
     let remainingQty = parseFloat(issueQty);
     
@@ -475,9 +633,9 @@ async function generateOutwards(connection, facilityId, itemId, issueQty, issueI
         const qtyToIssue = Math.min(availQty, remainingQty);
         
         await connection.execute(`
-            INSERT INTO tbFacilityOutwards (IssueItemID, Inwno, FacReceiptItemID, IssueQty, Status, Issued)
-            VALUES (:issueItemId, :inwno, :facReceiptItemId, :qtyToIssue, 'I', 0)
-        `, { issueItemId, inwno, facReceiptItemId, qtyToIssue }, { autoCommit: true });
+            INSERT INTO tbFacilityOutwards (IssueItemID, ItemID, Inwno, FacReceiptItemID, IssueQty, Status, Issued)
+            VALUES (:issueItemId, :itemId, :inwno, :facReceiptItemId, :qtyToIssue, 'I', 0)
+        `, { issueItemId: Number(issueItemId), itemId: Number(itemId), inwno, facReceiptItemId, qtyToIssue }, { autoCommit: true });
         
         remainingQty -= qtyToIssue;
     }
@@ -511,6 +669,52 @@ async function completeIssue(issueId) {
     let connection;
     try {
         connection = await db.getConnection();
+        const idNum = Number(issueId);
+
+        const itemsCheck = await connection.execute(
+            `SELECT a.IssueItemID, a.IssueQty FROM tbFacilityIssueItems a WHERE a.IssueID = :issueId`,
+            { issueId: idNum }
+        );
+        if (!itemsCheck.rows || itemsCheck.rows.length === 0) {
+            const err = new Error('Add atleast one item under items tab. Status cannot be changed.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const batchMismatch = await connection.execute(
+            `SELECT a.IssueItemID, a.IssueQty, NVL(SUM(tbo.issueqty), 0) AS issqty
+             FROM tbFacilityIssueItems a
+             LEFT OUTER JOIN tbfacilityoutwards tbo ON tbo.issueitemid = a.issueitemid
+             WHERE a.IssueID = :issueId
+             GROUP BY a.IssueItemID, a.IssueQty
+             HAVING (NVL(a.IssueQty, 0) = 0 OR NVL(a.IssueQty, 0) != NVL(SUM(NVL(tbo.issueqty, 0)), 0))`,
+            { issueId: idNum }
+        );
+        if (batchMismatch.rows && batchMismatch.rows.length > 0) {
+            const err = new Error('All items should have atleast one batch with quantity greater than zero. Status cannot be changed.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        const dateCheck = await connection.execute(
+            `SELECT i2.ItemID, m1.ItemName, i1.IssueDate, MAX(r1.FacReceiptDate) AS FacReceiptDate
+             FROM tbFacilityIssues i1
+             INNER JOIN tbFacilityIssueItems i2 ON i2.IssueID = i1.IssueID
+             INNER JOIN tbfacilityoutwards tbo ON tbo.IssueItemID = i2.IssueItemID
+             INNER JOIN tbFacilityReceiptItems r2 ON r2.FacReceiptItemID = tbo.FacReceiptItemID
+             INNER JOIN tbFacilityReceipts r1 ON r1.FacReceiptID = r2.FacReceiptID
+             INNER JOIN vmasitems m1 ON m1.ItemID = i2.ItemID
+             WHERE i1.IssueID = :issueId
+             GROUP BY i2.ItemID, m1.ItemName, i1.IssueDate
+             HAVING TRUNC(i1.IssueDate) < TRUNC(MAX(r1.FacReceiptDate))`,
+            { issueId: idNum }
+        );
+        if (dateCheck.rows && dateCheck.rows.length > 0) {
+            const itemName = dateCheck.rows[0][1] || '';
+            const err = new Error(`Issue date should be greater than the batch receipt date. Check Item ${itemName}. Status cannot be changed.`);
+            err.statusCode = 400;
+            throw err;
+        }
         
         const q1 = `UPDATE tbFacilityIssues SET Status = 'C', IssuedDate = SYSDATE WHERE IssueID = :issueId`;
         const q2 = `
@@ -525,10 +729,10 @@ async function completeIssue(issueId) {
             WHERE IndentID = (SELECT FacIndentID FROM tbFacilityIssues WHERE IssueID = :issueId)
         `;
         
-        await connection.execute(q1, { issueId });
-        await connection.execute(q2, { issueId });
-        await connection.execute(q3, { issueId });
-        await connection.execute(q4, { issueId }, { autoCommit: true });
+        await connection.execute(q1, { issueId: idNum });
+        await connection.execute(q2, { issueId: idNum });
+        await connection.execute(q3, { issueId: idNum });
+        await connection.execute(q4, { issueId: idNum }, { autoCommit: true });
         
         return true;
     } catch (error) {
@@ -569,13 +773,45 @@ async function getAccYears() {
 }
 
 async function deleteIssueHeader(issueId) {
-    const query = `
-        UPDATE tbFacilityIssues
-        SET Status = 'D'
-        WHERE IssueID = :issueId
-    `;
-    await db.execute(query, { issueId }, { autoCommit: true });
-    return true;
+    let connection;
+    try {
+        connection = await db.getConnection();
+        const idNum = Number(issueId);
+
+        const statusRes = await connection.execute(
+            `SELECT NVL(Status, 'IN') FROM tbFacilityIssues WHERE IssueID = :issueId`,
+            { issueId: idNum }
+        );
+        const status = statusRes.rows?.[0]?.[0];
+        if (status === 'C') {
+            const err = new Error('Completed issue cannot be deleted.');
+            err.statusCode = 400;
+            throw err;
+        }
+
+        await connection.execute(
+            `DELETE FROM tbFacilityOutwards WHERE IssueItemID IN (SELECT IssueItemID FROM tbFacilityIssueItems WHERE IssueID = :issueId)`,
+            { issueId: idNum }
+        );
+        await connection.execute(
+            `DELETE FROM tbFacilityIssueItems WHERE IssueID = :issueId`,
+            { issueId: idNum }
+        );
+        await connection.execute(
+            `DELETE FROM tbFacilityIssues WHERE IssueID = :issueId`,
+            { issueId: idNum },
+            { autoCommit: true }
+        );
+        return true;
+    } finally {
+        if (connection) {
+            try {
+                await connection.close();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+    }
 }
 
 module.exports = {

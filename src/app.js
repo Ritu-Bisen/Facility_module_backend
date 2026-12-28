@@ -140,6 +140,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/user-logs', userLogRoutes);
 app.use('/api/ward-issue', require('./routes/wardIssueRoutes'));
+app.use('/api/ward-issue-backlog', require('./routes/wardIssueBacklogRoutes'));
 app.use('/api/in-facility-transfer', inFacilityTransferRoutes);
 app.use('/api/breakage-voucher', breakageVoucherRoutes);
 app.use('/api/facility', require('./routes/facilityRoutes'));

@@ -534,7 +534,7 @@ async function freezeDaoIndent(facilityId, finYearId) {
       };
     }
 
-    // 2. Validation: GetallapprovedItem()
+    // 2. Validation: All items across all submitted facilities under the DAO must be approved (CMHOAPRSTATUS = 'Y')
     const strApprovedItems = `
       select sum(totAIcnt) as totAIcnt, sum(CHCaprovcnt) as CHCaprovcnt 
       from ( 
@@ -552,15 +552,16 @@ async function freezeDaoIndent(facilityId, finYearId) {
         where mf.isactive = 1 and nvl(mf.AYFACTYPEID, 0) not in (11, 12, 13, 14) 
           and mf.districtid in (select distinct districtid from masfacilities where facilityid = :facId)   
           and a.facilityindentqty > 0 and mf.facilitytypeid = 371 and a.status = 'C'
-          and a.accyrsetid = :fyId and a.CMHOAPRSTATUS is not null
+          and a.accyrsetid = :fyId and a.CMHOAPRSTATUS = 'Y'
       )
     `;
     const resApprItems = await connection.execute(strApprovedItems, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     const totItems = Number(resApprItems.rows?.[0]?.TOTAICNT || 0);
     const approvedItems = Number(resApprItems.rows?.[0]?.CHCAPROVCNT || 0);
+    const pendingItemsCount = Math.max(0, totItems - approvedItems);
 
-    if (totItems !== approvedItems) {
-      // Get unapproved items
+    if (totItems === 0 || totItems !== approvedItems) {
+      // Get unapproved items grouped/listed with facility name
       const strNotAppr = `
         select a.itemid, a.facilityid, mf.facilityname, a.itemcode 
         from Anualindent a   
@@ -570,16 +571,24 @@ async function freezeDaoIndent(facilityId, finYearId) {
           and a.status = 'C' and mf.facilitytypeid = 371 and mf.isactive = 1 
           and a.accyrsetid = :fyId 
           and a.facilityindentqty > 0 
-          and a.CMHOAPRSTATUS is null
+          and (a.CMHOAPRSTATUS is null or a.CMHOAPRSTATUS <> 'Y')
+        order by mf.facilityname, a.itemcode
       `;
       const resNotAppr = await connection.execute(strNotAppr, { facId, fyId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
-      const itemCodes = (resNotAppr.rows || []).map(r => r.ITEMCODE).join(', ');
+      const pendingRows = resNotAppr.rows || [];
+      const detailText = pendingRows.length > 0
+        ? pendingRows
+            .slice(0, 50)
+            .map(r => `${(r.FACILITYNAME || '').trim()}: ${r.ITEMCODE}`)
+            .join(', ') + (pendingRows.length > 50 ? `, ... (+${pendingRows.length - 50} more)` : '')
+        : 'No approved annual indent items found across facilities under this DAO.';
 
       return {
         success: false,
         validationError: 'ITEMS_NOT_APPROVED',
-        message: 'Please approve all items before freezing.',
-        detail: itemCodes
+        message: 'Cannot freeze until all items of all facilities under this DAO are approved.',
+        pendingItemsCount,
+        detail: detailText
       };
     }
 

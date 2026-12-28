@@ -260,4 +260,23 @@ describe('DME Facility Monthly Indent Save Item Logic (CgmsclNoc.aspx.cs parity)
       db.execute = origExecute;
     }
   });
+
+  it('11. STOCK_AND_AVAILABLE filters warehouse items by READYQTY > 0 and facility stock = 0', async () => {
+    const calls = [];
+    const origExecute = db.execute;
+    db.execute = async (sql, binds, opts) => {
+      calls.push({ sql, binds, opts });
+      return { rows: [{ ITEMID: 101, READYSTOCKWHNOS: 50, FACILITYSTOCK: 0 }] };
+    };
+
+    try {
+      const rows = await monthlyIndentModel.getWarehouseItemsForFacility(23416, 'STOCK_AND_AVAILABLE', 1);
+      assert.equal(rows.length, 1);
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].sql, /\(nvl\(l\.READYQTY,0\)\s*>\s*0\s+and\s+nvl\(facstock\.itemstock,0\)\s*=\s*0\)/i);
+      assert.deepEqual(calls[0].binds, { facilityId: 23416, categoryId: 1 });
+    } finally {
+      db.execute = origExecute;
+    }
+  });
 });

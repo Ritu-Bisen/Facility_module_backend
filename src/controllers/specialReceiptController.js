@@ -386,7 +386,7 @@ async function updateHeaderInfo(req, res) {
 }
 
 /**
- * 6. Search / Autocomplete Items (masitems)
+ * 6. Search / Autocomplete Items (vmasitems: includes regular & LP items)
  */
 async function searchItems(req, res) {
   try {
@@ -403,16 +403,18 @@ async function searchItems(req, res) {
           mi.strength1 AS "strength",
           mi.unit AS "unit",
           NVL(mit.itemtypecode, 'Drug') AS "itemTypeName",
-          NVL(mi.packingqty, 1) AS "multiple",
+          CASE WHEN NVL(mi.packingqty, 0) > 0 THEN mi.packingqty ELSE 1 END AS "multiple",
           NVL(mi.isedl2019, 'N') AS "edlType",
           mi.itemcode || ' - ' || mi.itemname || NVL2(mi.strength1, ' (' || mi.strength1 || ')', '') AS "label"
-        FROM masitems mi
+        FROM vmasitems mi
         LEFT JOIN masitemtypes mit ON mit.itemtypeid = mi.itemtypeid
         ORDER BY mi.itemcode
         FETCH FIRST 100 ROWS ONLY
       `;
     } else {
-      const searchTerm = `%${query.trim().toLowerCase()}%`;
+      const trimmed = query.trim().toLowerCase();
+      const searchTerm = `%${trimmed}%`;
+      const prefixTerm = `${trimmed}%`;
       sql = `
         SELECT 
           mi.itemid AS "itemId",
@@ -421,16 +423,23 @@ async function searchItems(req, res) {
           mi.strength1 AS "strength",
           mi.unit AS "unit",
           NVL(mit.itemtypecode, 'Drug') AS "itemTypeName",
-          NVL(mi.packingqty, 1) AS "multiple",
+          CASE WHEN NVL(mi.packingqty, 0) > 0 THEN mi.packingqty ELSE 1 END AS "multiple",
           NVL(mi.isedl2019, 'N') AS "edlType",
           mi.itemcode || ' - ' || mi.itemname || NVL2(mi.strength1, ' (' || mi.strength1 || ')', '') AS "label"
-        FROM masitems mi
+        FROM vmasitems mi
         LEFT JOIN masitemtypes mit ON mit.itemtypeid = mi.itemtypeid
         WHERE (LOWER(mi.itemcode) LIKE :searchTerm OR LOWER(mi.itemname) LIKE :searchTerm)
-        ORDER BY mi.itemcode
+        ORDER BY
+          CASE
+            WHEN LOWER(mi.itemcode) LIKE :prefixTerm THEN 0
+            WHEN LOWER(mi.itemcode) LIKE :searchTerm THEN 1
+            ELSE 2
+          END,
+          mi.itemcode
         FETCH FIRST 100 ROWS ONLY
       `;
       binds.searchTerm = searchTerm;
+      binds.prefixTerm = prefixTerm;
     }
 
     const result = await db.execute(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
@@ -476,11 +485,11 @@ async function getReceiptItems(req, res) {
         mi.STRENGTH1 AS "strength",
         mi.UNIT AS "unit",
         NVL(mit.itemtypecode, 'Drug') AS "itemTypeName",
-        NVL(mi.PACKINGQTY, 1) AS "multiple",
+        CASE WHEN NVL(mi.PACKINGQTY, 0) > 0 THEN mi.PACKINGQTY ELSE 1 END AS "multiple",
         NVL(mi.ISEDL2019, 'N') AS "edlType",
         NVL(ri.ABSRQTY, 0) AS "receiptAbsQty"
       FROM tbfacilityreceiptitems ri
-      INNER JOIN masitems mi ON mi.itemid = ri.itemid
+      INNER JOIN vmasitems mi ON mi.itemid = ri.itemid
       LEFT JOIN masitemtypes mit ON mit.itemtypeid = mi.itemtypeid
       WHERE ri.facreceiptid = :receiptId
       ORDER BY ri.facreceiptitemid
@@ -578,7 +587,7 @@ async function saveReceiptItem(req, res) {
 
     // Get item multiple
     const mulRes = await db.execute(
-      'SELECT NVL(packingqty, 1) AS "multiple" FROM masitems WHERE itemid = :itemId',
+      'SELECT CASE WHEN NVL(packingqty, 0) > 0 THEN packingqty ELSE 1 END AS "multiple" FROM vmasitems WHERE itemid = :itemId',
       { itemId: Number(itemId) },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     );
@@ -758,7 +767,7 @@ async function saveBatch(req, res) {
 
     // Check multiple
     const mulRes = await db.execute(
-      'SELECT NVL(packingqty, 1) AS "multiple" FROM masitems WHERE itemid = :itemId',
+      'SELECT CASE WHEN NVL(packingqty, 0) > 0 THEN packingqty ELSE 1 END AS "multiple" FROM vmasitems WHERE itemid = :itemId',
       { itemId: Number(itemId) },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     );
@@ -967,7 +976,7 @@ async function freezeReceipt(req, res) {
       FROM tbfacilityreceipts r
       INNER JOIN tbfacilityreceiptitems i ON r.FACreceiptid = i.FACreceiptid
       LEFT OUTER JOIN tbFacilityReceiptBatches bt ON bt.FACreceiptitemid = i.FACreceiptitemid
-      INNER JOIN masitems mi ON mi.itemid = i.itemid
+      INNER JOIN vmasitems mi ON mi.itemid = i.itemid
       WHERE r.FACreceipttype = 'SP' AND r.SPtype = 'Y' AND r.FACreceiptid = :receiptId
       GROUP BY i.absrqty, i.itemid, mi.itemcode
       HAVING SUM(NVL(bt.absrqty, 0)) <> i.absrqty
