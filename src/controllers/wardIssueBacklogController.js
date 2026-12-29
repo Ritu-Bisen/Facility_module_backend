@@ -1,10 +1,17 @@
 const wardIssueBacklogModel = require('../models/wardIssueBacklogModel');
 
+async function resolveBacklogIssueDate(data) {
+    if (data?.issueDate) return data.issueDate;
+    if (!data?.issueId) return null;
+    const header = await wardIssueBacklogModel.getHeaderInfo(data.issueId).catch(() => null);
+    return header?.ISSUEDATE ?? header?.IssueDate ?? null;
+}
+
 /**
  * Validate quantity, expired batch availability, and requested quantity constraints for a backlog issue item.
  * Returns null if valid, or an error message string if invalid.
  */
-async function validateIssueItemPayload(facilityId, data, existingIssueItemId) {
+async function validateIssueItemPayload(facilityId, data, existingIssueItemId, resolvedIssueDate = null) {
     const multiple = Number(await wardIssueBacklogModel.getMultiple(data.itemId)) || 0;
     const issueQtyVal = parseFloat(data.issueQty || 0);
     if (issueQtyVal <= 0 || (multiple > 0 && issueQtyVal % multiple !== 0)) {
@@ -16,10 +23,12 @@ async function validateIssueItemPayload(facilityId, data, existingIssueItemId) {
         return 'Issue Qty cannot be greater than Requested Qty';
     }
 
+    const issueDate = resolvedIssueDate ?? await resolveBacklogIssueDate(data);
     const availableExpiredStock = await wardIssueBacklogModel.getExpiredBatchStock(
         facilityId,
         data.itemId,
-        existingIssueItemId
+        existingIssueItemId,
+        issueDate
     );
     if (availableExpiredStock <= 0) {
         return 'No expired batch available for this item. Item cannot be saved.';
@@ -59,11 +68,11 @@ async function generateIssueNo(req, res) {
 
 async function getItems(req, res) {
     try {
-        const { facilityId } = req.query;
+        const { facilityId, issueDate } = req.query;
         if (!facilityId) {
             return res.status(400).json({ error: 'facilityId is required' });
         }
-        const items = await wardIssueBacklogModel.getItems(facilityId);
+        const items = await wardIssueBacklogModel.getItems(facilityId, issueDate || null);
         res.json(items);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -97,11 +106,11 @@ async function getMasItems(req, res) {
 
 async function getFacilityStock(req, res) {
     try {
-        const { facilityId, itemId } = req.query;
+        const { facilityId, itemId, issueDate } = req.query;
         if (!facilityId || !itemId) {
             return res.status(400).json({ error: 'facilityId and itemId are required' });
         }
-        const stock = await wardIssueBacklogModel.getFacilityStock(facilityId, itemId);
+        const stock = await wardIssueBacklogModel.getFacilityStock(facilityId, itemId, issueDate || null);
         res.json({ facilityStock: stock });
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -172,7 +181,8 @@ async function saveIssueItem(req, res) {
             }
         }
 
-        const validationError = await validateIssueItemPayload(req.user.facilityId, data, data.issueItemId);
+        const issueDate = await resolveBacklogIssueDate(data);
+        const validationError = await validateIssueItemPayload(req.user.facilityId, data, data.issueItemId, issueDate);
         if (validationError) {
             return res.status(400).json({ error: validationError });
         }
@@ -185,7 +195,7 @@ async function saveIssueItem(req, res) {
             issueItemId = data.issueItemId;
         }
 
-        await wardIssueBacklogModel.updateFacilityAllotQtyOP(req.user.facilityId, data.itemId, data.issueQty, issueItemId);
+        await wardIssueBacklogModel.updateFacilityAllotQtyOP(req.user.facilityId, data.itemId, data.issueQty, issueItemId, issueDate);
 
         res.json({ message: 'Saved Successfully', issueItemId });
     } catch (error) {
@@ -199,13 +209,14 @@ async function updateIssueItem(req, res) {
         const data = req.body;
         data.issueItemId = issueItemId;
 
-        const validationError = await validateIssueItemPayload(req.user.facilityId, data, issueItemId);
+        const issueDate = await resolveBacklogIssueDate(data);
+        const validationError = await validateIssueItemPayload(req.user.facilityId, data, issueItemId, issueDate);
         if (validationError) {
             return res.status(400).json({ error: validationError });
         }
 
         await wardIssueBacklogModel.updateIssueItem(data);
-        await wardIssueBacklogModel.updateFacilityAllotQtyOP(req.user.facilityId, data.itemId, data.issueQty, issueItemId);
+        await wardIssueBacklogModel.updateFacilityAllotQtyOP(req.user.facilityId, data.itemId, data.issueQty, issueItemId, issueDate);
 
         res.json({ message: 'Updated Successfully' });
     } catch (error) {

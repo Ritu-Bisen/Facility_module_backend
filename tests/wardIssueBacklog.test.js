@@ -74,6 +74,7 @@ test('wardIssueBacklogModel matches Ward Issue stock and enforces expired-only b
     const wardIssueBacklogController = require('../src/controllers/wardIssueBacklogController');
     let addCalled = false;
     st.mock.method(wardIssueBacklogModel, 'checkDuplicateItem', async () => false);
+    st.mock.method(wardIssueBacklogModel, 'getHeaderInfo', async () => ({ ISSUEDATE: '2026-12-20' }));
     st.mock.method(wardIssueBacklogModel, 'getMultiple', async () => 1);
     st.mock.method(wardIssueBacklogModel, 'getExpiredBatchStock', async () => 0);
     st.mock.method(wardIssueBacklogModel, 'addIssueItem', async () => {
@@ -223,6 +224,58 @@ test('wardIssueBacklogModel matches Ward Issue stock and enforces expired-only b
     assert.strictEqual(result.header.IssueNo, '01109/BL/00001/26-27');
     assert.strictEqual(result.items.length, 1);
     assert.strictEqual(result.items[0].batches.length, 1);
+  });
+
+  await t.test('getItems filters by TRUNC(rb.ExpDate) > :issueDate AND < TRUNC(SYSDATE) when issueDate is provided', async (st) => {
+    let capturedSql = '';
+    let capturedBinds = null;
+    st.mock.method(db, 'execute', async (sql, binds) => {
+      capturedSql = sql;
+      capturedBinds = binds;
+      return { rows: [{ ITEMID: 502, ITEMCODE: 'D200', ITEMNAME: 'Backlog Item', STRENGTH1: '10mg', DISPLAYNAME: 'D200-Backlog Item-10mg' }] };
+    });
+
+    const items = await wardIssueBacklogModel.getItems(23421, '2026-12-20');
+    assert.strictEqual(items.length, 1);
+    assert.strictEqual(items[0].itemid, 502);
+    assert.strictEqual(capturedBinds.issueDate, '2026-12-20');
+    assert.match(capturedSql, /TRUNC\(rb\.ExpDate\)\s*>\s*TO_DATE\(:issueDate,\s*'YYYY-MM-DD'\)\s+AND\s+TRUNC\(rb\.ExpDate\)\s*<\s*TRUNC\(SYSDATE\)/i);
+  });
+
+  await t.test('getFacilityStock and updateFacilityAllotQtyOP forward issueDate for expiry filtering', async (st) => {
+    const calls = [];
+    st.mock.method(db, 'execute', async (sql, binds) => {
+      calls.push({ sql, binds });
+      if (sql.includes('FROM tbFacilityReceiptBatches')) {
+        return { rows: [[15, 'B-DATE', '2025-01-01', '2026-12-25', 30, 0, 30, 9010, null]] };
+      }
+      return { rows: [] };
+    });
+
+    const stock = await wardIssueBacklogModel.getFacilityStock(23421, 501, '28-12-2026');
+    assert.strictEqual(stock, 30);
+    assert.strictEqual(calls[0].binds.issueDate, '2026-12-28');
+    assert.match(calls[0].sql, /TRUNC\(rb\.ExpDate\)\s*>\s*TO_DATE\(:issueDate,\s*'YYYY-MM-DD'\)\s+AND\s+TRUNC\(rb\.ExpDate\)\s*<\s*TRUNC\(SYSDATE\)/i);
+
+    await wardIssueBacklogModel.updateFacilityAllotQtyOP(23421, 501, 20, 778, '2026-12-20');
+    assert.strictEqual(calls[2].binds.issueDate, '2026-12-20');
+  });
+
+  await t.test('controller getItems passes issueDate query param to model', async (st) => {
+    const wardIssueBacklogController = require('../src/controllers/wardIssueBacklogController');
+    let passedArgs = null;
+    st.mock.method(wardIssueBacklogModel, 'getItems', async (facilityId, issueDate) => {
+      passedArgs = { facilityId, issueDate };
+      return [];
+    });
+
+    let body = null;
+    await wardIssueBacklogController.getItems(
+      { query: { facilityId: '23421', issueDate: '2026-12-20' } },
+      { status() { return this; }, json(p) { body = p; return this; } }
+    );
+    assert.deepStrictEqual(passedArgs, { facilityId: '23421', issueDate: '2026-12-20' });
+    assert.deepStrictEqual(body, []);
   });
 
   await t.test('backend app mounts /api/ward-issue-backlog route', () => {

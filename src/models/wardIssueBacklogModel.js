@@ -6,6 +6,20 @@ const MASTER_TTL_MS = 5 * 60 * 1000;
 // Restrict backlog expired batches to expiry dates from 01-04-2026 up to current date
 const EXPIRED_BATCH_DATE_CONDITION = `rb.ExpDate >= TO_DATE('01-04-2026', 'DD-MM-YYYY') AND rb.ExpDate < SYSDATE`;
 
+function buildExpiredBatchDateFilter(issueDate) {
+    const normalizedIssueDate = formatDateForOracle(issueDate);
+    if (normalizedIssueDate) {
+        return {
+            clause: `TRUNC(rb.ExpDate) > TO_DATE(:issueDate, 'YYYY-MM-DD') AND TRUNC(rb.ExpDate) < TRUNC(SYSDATE)`,
+            binds: { issueDate: normalizedIssueDate }
+        };
+    }
+    return {
+        clause: EXPIRED_BATCH_DATE_CONDITION,
+        binds: {}
+    };
+}
+
 /**
  * Fetch active wards for a facility.
  */
@@ -75,10 +89,11 @@ async function generateIssueNo(facilityId) {
 }
 
 /**
- * Fetch only items that have at least one available EXPIRED batch (01-04-2026 to SYSDATE)
- * with positive remaining quantity in the given facility.
+ * Fetch only items whose batch expiry is strictly after issueDate (when provided)
+ * and strictly before current date, with positive remaining quantity in the facility.
  */
-async function getItems(facilityId) {
+async function getItems(facilityId, issueDate = null) {
+    const dateFilter = buildExpiredBatchDateFilter(issueDate);
     const query = `
         SELECT
             mi.itemid,
@@ -106,7 +121,7 @@ async function getItems(facilityId) {
           AND r.status = 'C'
           AND rb.qastatus = '1'
           AND (rb.Whissueblock = 0 OR rb.Whissueblock IS NULL)
-          AND ${EXPIRED_BATCH_DATE_CONDITION}
+          AND ${dateFilter.clause}
         GROUP BY mi.itemid, mi.itemcode, mi.itemname, mi.strength1
         HAVING SUM(
             CASE
@@ -117,7 +132,11 @@ async function getItems(facilityId) {
         ) > 0
         ORDER BY mi.itemname
     `;
-    const result = await db.execute(query, { facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(
+        query,
+        { facilityId, ...dateFilter.binds },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
     return (result.rows || []).map((row) => ({
         itemid: row.ITEMID ?? row.itemid,
         itemcode: row.ITEMCODE ?? row.itemcode,
@@ -171,10 +190,10 @@ async function getMultiple(itemId) {
 }
 
 /**
- * Compute available EXPIRED facility stock (01-04-2026 to SYSDATE) for an item.
+ * Compute available EXPIRED facility stock for an item (after issueDate when given, before current date).
  */
-async function getFacilityStock(facilityId, itemId) {
-    return getExpiredBatchStock(facilityId, itemId);
+async function getFacilityStock(facilityId, itemId, issueDate = null) {
+    return getExpiredBatchStock(facilityId, itemId, null, issueDate);
 }
 
 const formatDateForOracle = (dStr) => {
@@ -307,6 +326,8 @@ async function updateHeaderInfo(data) {
 }
 
 async function getIssueItems(issueId, facilityId) {
+    const header = await getHeaderInfo(issueId).catch(() => null);
+    const dateFilter = buildExpiredBatchDateFilter(header?.ISSUEDATE ?? header?.IssueDate ?? null);
     const query = `
         SELECT 0 AS SlNo, m1.ItemID, m1.ItemCode, m1.ItemName,
                m1.Strength1 AS Strength, m1.Unit AS SKU, a.IssueItemID,
@@ -331,7 +352,7 @@ async function getIssueItems(issueId, facilityId) {
                 GROUP BY a.Inwno, tb.FacilityID
             ) x ON x.inwno = rb.inwno AND x.FacilityID = r.FacilityID
             WHERE rb.qastatus = 1
-              AND ${EXPIRED_BATCH_DATE_CONDITION}
+              AND ${dateFilter.clause}
               AND r.status = 'C'
               AND r.FacilityID = :facilityId
               AND NVL(rb.Whissueblock, 0) IN (0)
@@ -342,7 +363,11 @@ async function getIssueItems(issueId, facilityId) {
           AND a1.IssueType = 'BL'
         ORDER BY a.IssueItemID
     `;
-    const result = await db.execute(query, { issueId, facilityId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const result = await db.execute(
+        query,
+        { issueId, facilityId, ...dateFilter.binds },
+        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
     return result.rows;
 }
 
@@ -468,11 +493,12 @@ async function getMasItems() {
 }
 
 /**
- * Fetch available EXPIRED receipt batches (01-04-2026 to SYSDATE) in expiry order.
+ * Fetch available EXPIRED receipt batches in expiry order (after issueDate when given, before current date).
  * Optionally excludes outwards belonging to excludeIssueItemId (used during update validation).
  */
-async function getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId = null) {
+async function getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId = null, issueDate = null) {
     const excludeVal = excludeIssueItemId && Number(excludeIssueItemId) > 0 ? Number(excludeIssueItemId) : null;
+    const dateFilter = buildExpiredBatchDateFilter(issueDate);
     const batchQuery = `
         SELECT DISTINCT rb.FACReceiptItemid AS FacReceiptItemID,
                         rb.BatchNo,
@@ -504,7 +530,7 @@ async function getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId
           AND NVL(rb.whissueblock, 0) IN (0)
           AND r.FacilityID = :facilityId
           AND i.ItemID = :itemId
-          AND ${EXPIRED_BATCH_DATE_CONDITION}
+          AND ${dateFilter.clause}
           AND (NVL(rb.AbsRqty, 0) - NVL(x.issueQty, 0)) > 0
         ORDER BY rb.ExpDate
     `;
@@ -512,7 +538,8 @@ async function getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId
     const result = await db.execute(batchQuery, {
         facilityId,
         itemId,
-        excludeIssueItemId: excludeVal
+        excludeIssueItemId: excludeVal,
+        ...dateFilter.binds
     });
 
     return (result.rows || []).map((row) => ({
@@ -525,22 +552,22 @@ async function getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId
 /**
  * Total available EXPIRED batch stock for an item (used to block saving if none exists).
  */
-async function getExpiredBatchStock(facilityId, itemId, excludeIssueItemId = null) {
-    const batches = await getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId);
+async function getExpiredBatchStock(facilityId, itemId, excludeIssueItemId = null, issueDate = null) {
+    const batches = await getAvailableExpiredBatches(facilityId, itemId, excludeIssueItemId, issueDate);
     return batches.reduce((sum, b) => sum + b.avlQty, 0);
 }
 
 /**
- * Allocate EXPIRED receipt batches (rb.ExpDate < SYSDATE) in expiry order.
+ * Allocate EXPIRED receipt batches in expiry order.
  */
-async function updateFacilityAllotQtyOP(facilityId, itemId, issueQty, issueItemId) {
+async function updateFacilityAllotQtyOP(facilityId, itemId, issueQty, issueItemId, issueDate = null) {
     await db.execute('DELETE FROM tbFacilityOutwards WHERE IssueItemID = :issueItemId', { issueItemId }, { autoCommit: true });
 
     if (issueQty <= 0) {
         return;
     }
 
-    const batches = await getAvailableExpiredBatches(facilityId, itemId);
+    const batches = await getAvailableExpiredBatches(facilityId, itemId, null, issueDate);
     let remainingQty = Number(issueQty);
 
     for (const batch of batches) {
