@@ -1,6 +1,20 @@
 const db = require('../config/db');
 const logger = require('../utils/logger');
 
+/**
+ * Returns SQL predicates excluding SHC / Ayushman Arogya Mandir (AAM) facilities
+ * by FacilityTypeID (377), FacilityTypeCode, and standard name prefixes.
+ */
+function buildExcludeShcAamClause(facAlias, typeAlias) {
+    return `
+            AND NVL(${facAlias}.FacilityTypeID, 0) <> 377
+            AND NVL(UPPER(TRIM(${typeAlias}.FacilityTypeCode)), ' ') NOT IN ('SHC', 'AAM')
+            AND UPPER(TRIM(${facAlias}.FacilityName)) NOT LIKE 'SHC %'
+            AND UPPER(TRIM(${facAlias}.FacilityName)) NOT LIKE 'SHC,%'
+            AND UPPER(TRIM(${facAlias}.FacilityName)) NOT LIKE 'AAM %'
+            AND UPPER(TRIM(${facAlias}.FacilityName)) NOT LIKE 'AAM,%'`;
+}
+
 exports.getInFacilityTransferList = async (req, res) => {
     try {
         const { facilityId, accYearId, status } = req.query;
@@ -32,6 +46,8 @@ exports.getInFacilityTransferList = async (req, res) => {
                 ON fac.FacilityID = a.FacilityID
             INNER JOIN masFacilities b
                 ON b.FacilityID = a.ToFacilityID
+            LEFT JOIN masFacilityTypes bt
+                ON bt.FacilityTypeID = b.FacilityTypeID
             LEFT JOIN masDistricts d
                 ON d.DistrictID = b.DistrictID
             LEFT JOIN masStates s
@@ -39,7 +55,7 @@ exports.getInFacilityTransferList = async (req, res) => {
             INNER JOIN masAccYearSettings m1
                 ON TRUNC(a.IssueDate) BETWEEN TRUNC(m1.StartDate) AND TRUNC(NVL(m1.EndDate, SYSDATE + 1000))
             WHERE a.FacilityID = :facilityId
-            AND a.IssueType = 'SP'
+            AND a.IssueType = 'SP'${buildExcludeShcAamClause('b', 'bt')}
             AND m1.AccYrSetID = :accYearId
         `;
 
@@ -185,7 +201,7 @@ WHERE mf.DISTRICTID = (
   AND mf.ISACTIVE = 1
   AND ty.HODID = cur.HODID
   AND mf.FACILITYID <> :facilityId
-  AND mf.FACILITYNAME NOT LIKE 'DHS%'
+  AND mf.FACILITYNAME NOT LIKE 'DHS%'${buildExcludeShcAamClause('mf', 'ty')}
 ORDER BY ty.ORDERDP, mf.FACILITYNAME
         
         `;

@@ -154,7 +154,9 @@ async function updateNoc(req, res) {
 async function completeNoc(req, res) {
   try {
     const { nocId } = req.params;
-    await monthlyIndentModel.completeNoc(nocId);
+    const facilityId = req.user?.facilityId || null;
+    const facilityTypeId = req.user?.facilityTypeId ?? req.user?.facilitytypeid ?? null;
+    await monthlyIndentModel.completeNoc(nocId, { facilityId, facilityTypeId });
     res.json({ message: 'Monthly Indent marked as Completed' });
   } catch (error) {
     console.error('completeNoc error:', error);
@@ -216,7 +218,11 @@ async function getNocItems(req, res) {
     const nocId = req.params.nocId;
     const isMC = isDmeRequest(req);
     const facilityId = req.user?.facilityId;
-    const items = await monthlyIndentModel.getNocItems(nocId, facilityId, isMC);
+    const items = await monthlyIndentModel.getNocItems(nocId, facilityId, isMC, {
+      facilityTypeId: req.user?.facilityTypeId ?? req.user?.facilitytypeid ?? null,
+      hodId: req.user?.hodId ?? req.user?.hodid ?? null,
+      userType: req.query?.userType ?? null,
+    });
     res.json(items || []);
   } catch (err) {
     console.error('Error fetching NOC items:', err);
@@ -267,8 +273,8 @@ async function saveNocItem(req, res) {
   try {
     const { nocId } = req.params;
     const facilityId = req.user.facilityId;
-    const { 
-      itemId, requestedqty, stockInHand, itemRemarks, urgentNoc, urgentRemark
+    const {
+      itemId, requestedqty, stockInHand, itemRemarks, urgentNoc, urgentRemark, userType
     } = req.body;
     
     if (!itemId) {
@@ -276,14 +282,17 @@ async function saveNocItem(req, res) {
     }
 
     const saveResult = await monthlyIndentModel.saveNocItem({
-      nocId, 
-      facilityId, 
-      itemId, 
-      requestedqty, 
-      stockInHand, 
-      itemRemarks, 
+      nocId,
+      facilityId,
+      itemId,
+      requestedqty,
+      stockInHand,
+      itemRemarks,
       isMC: isDmeRequest(req),
-      urgentNoc, 
+      facilityTypeId: req.user?.facilityTypeId ?? req.user?.facilitytypeid ?? null,
+      hodId: req.user?.hodId ?? req.user?.hodid ?? null,
+      userType: userType || null,
+      urgentNoc,
       urgentRemark
     });
     if (saveResult && saveResult.requiresConfirmation) {
@@ -304,7 +313,7 @@ async function updateNocItem(req, res) {
   try {
     const { nocItemId } = req.params;
     const facilityId = req.user?.facilityId;
-    const { requestedqty, stockInHand, itemRemarks, urgentNoc, urgentRemark } = req.body;
+    const { requestedqty, stockInHand, itemRemarks, urgentNoc, urgentRemark, userType } = req.body;
     const updateResult = await monthlyIndentModel.updateNocItem({
       nocItemId,
       facilityId,
@@ -312,6 +321,9 @@ async function updateNocItem(req, res) {
       stockInHand,
       itemRemarks,
       isMC: isDmeRequest(req),
+      facilityTypeId: req.user?.facilityTypeId ?? req.user?.facilitytypeid ?? null,
+      hodId: req.user?.hodId ?? req.user?.hodid ?? null,
+      userType: userType || null,
       urgentNoc,
       urgentRemark,
     });

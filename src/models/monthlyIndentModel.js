@@ -248,15 +248,121 @@ async function deleteNoc(nocId) {
   );
 }
 
+const DHS_FACILITY_TYPE_IDS = new Set([
+  352, 353, 354, 355, 356, 357, 358, 365, 367, 369, 370, 372, 375, 377, 379,
+  381, 382, 383, 384, 385, 386, 387, 388, 391, 392,
+]);
+
+/**
+ * Resolve facility type & HOD profile for Monthly Indent / NOC workflows.
+ * Used to distinguish DHS (HODID=2), DME (364/378), AYUSH (371), and Other.
+ */
+async function resolveFacilityIndentProfile(facilityId, hints = {}) {
+  let ftId = hints.facilityTypeId !== undefined && hints.facilityTypeId !== null && hints.facilityTypeId !== ''
+    ? Number(hints.facilityTypeId)
+    : null;
+  let hodId = hints.hodId !== undefined && hints.hodId !== null && hints.hodId !== ''
+    ? Number(hints.hodId)
+    : null;
+
+  if (facilityId && (!ftId || hodId === null || Number.isNaN(hodId))) {
+    const res = await db.execute(
+      `SELECT f.FACILITYTYPEID, ft.HODID
+       FROM MASFACILITIES f
+       LEFT JOIN MASFACILITYTYPES ft ON ft.FACILITYTYPEID = f.FACILITYTYPEID
+       WHERE f.FACILITYID = :facilityId`,
+      { facilityId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    ).catch(() => ({ rows: [] }));
+    if (res.rows && res.rows.length > 0) {
+      if (!ftId && res.rows[0].FACILITYTYPEID !== undefined && res.rows[0].FACILITYTYPEID !== null) {
+        ftId = Number(res.rows[0].FACILITYTYPEID);
+      }
+      if ((hodId === null || Number.isNaN(hodId)) && res.rows[0].HODID !== undefined && res.rows[0].HODID !== null) {
+        hodId = Number(res.rows[0].HODID);
+      }
+    }
+  }
+
+  const userTypeUpper = String(hints.userType || '').trim().toUpperCase();
+  const isDME = Boolean(hints.isMC) || ftId === 364 || ftId === 378 || hodId === 3 || userTypeUpper === 'DME';
+  const isAYUSH = !isDME && (ftId === 371 || hodId === 7 || userTypeUpper === 'AYUSH');
+  const isDHS = !isDME && !isAYUSH && userTypeUpper !== 'OTHER' && (
+    hodId === 2 ||
+    userTypeUpper === 'DHS' ||
+    ((hodId === null || Number.isNaN(hodId)) && ftId !== null && DHS_FACILITY_TYPE_IDS.has(ftId))
+  );
+  const isOTHER = !isDME && !isAYUSH && !isDHS;
+
+  return {
+    facilityTypeId: ftId && !Number.isNaN(ftId) ? String(ftId) : '',
+    hodId: hodId !== null && !Number.isNaN(hodId) ? hodId : null,
+    isDME,
+    isAYUSH,
+    isDHS,
+    isOTHER,
+  };
+}
+
 /**
  * Complete a NOC request (set status to 'C').
  * Mirrors btnComplete_Click from CgmsclNocDHS.aspx.cs
  */
-async function completeNoc(nocId) {
+async function completeNoc(nocId, { facilityId = null, facilityTypeId = null } = {}) {
   const countCheck = `SELECT COUNT(*) AS CNT FROM MASCGMSCNOCITEMS WHERE NOCID = :nocId`;
   const countRes = await db.execute(countCheck, { nocId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
   if (!countRes.rows || countRes.rows[0].CNT === 0) {
     throw new Error("Please enter Item details first.");
+  }
+
+  let resolvedFtId = facilityTypeId ? String(facilityTypeId).trim() : '';
+  if (!resolvedFtId) {
+    const facRes = await db.execute(
+      `SELECT f.FACILITYTYPEID
+       FROM MASCGMSCNOC nc
+       INNER JOIN MASFACILITIES f ON f.FACILITYID = nc.FACILITYID
+       WHERE nc.NOCID = :nocId`,
+      { nocId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    ).catch(() => ({ rows: [] }));
+    if (facRes.rows && facRes.rows.length > 0 && facRes.rows[0].FACILITYTYPEID !== null) {
+      resolvedFtId = String(facRes.rows[0].FACILITYTYPEID).trim();
+    }
+  }
+
+  if (resolvedFtId === '352' || resolvedFtId === '353') {
+    const cmhoSelRes = await db.execute(
+      `SELECT nci.SR, nci.CGMSCLREMARKS, nci.CMHOAPPLIEDDTTIME
+       FROM MASCGMSCNOC nc
+       INNER JOIN MASCGMSCNOCITEMS nci ON nci.NOCID = nc.NOCID
+       INNER JOIN MASFACILITIES f ON f.FACILITYID = nc.FACILITYID
+       WHERE f.FACILITYTYPEID IN (352, 353)
+         AND NVL(nci.APPROVEDQTY, 0) > 0
+         AND nc.NOCDATE > TO_DATE('01-SEP-2024', 'DD-MON-YYYY')
+         AND nc.NOCID = :nocId`,
+      { nocId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    ).catch(() => ({ rows: [] }));
+
+    if (cmhoSelRes.rows && cmhoSelRes.rows.length > 0) {
+      await db.execute(
+        `UPDATE MASCGMSCNOCITEMS
+         SET CGMSCLREMARKS = NULL,
+             CMHOAPPLIEDDTTIME = SYSDATE
+         WHERE SR IN (
+           SELECT DISTINCT nci.SR
+           FROM MASCGMSCNOC nc
+           INNER JOIN MASCGMSCNOCITEMS nci ON nci.NOCID = nc.NOCID
+           INNER JOIN MASFACILITIES f ON f.FACILITYID = nc.FACILITYID
+           WHERE f.FACILITYTYPEID IN (352, 353)
+             AND NVL(nci.APPROVEDQTY, 0) > 0
+             AND nc.NOCDATE > TO_DATE('01-SEP-2024', 'DD-MON-YYYY')
+             AND nc.NOCID = :nocId
+         )`,
+        { nocId },
+        { autoCommit: false }
+      );
+    }
   }
 
   await db.execute(
@@ -308,11 +414,19 @@ async function getNocById(nocId) {
  * Get NOC items for a given NOCID.
  * For DHS facilities (!isMC), executes the exact PopulateItems query from CgmsclNocDHS.aspx.cs.
  */
-async function getNocItems(nocId, facilityId = null, isMC = false) {
+async function getNocItems(nocId, facilityId = null, isMC = false, opts = {}) {
   const safeNocId = Number(nocId) || nocId;
   const safeFacId = facilityId ? (Number(facilityId) || facilityId) : null;
+  const profile = (!isMC && safeFacId)
+    ? await resolveFacilityIndentProfile(safeFacId, {
+        isMC,
+        facilityTypeId: opts.facilityTypeId ?? null,
+        hodId: opts.hodId ?? null,
+        userType: opts.userType ?? null,
+      })
+    : { isDHS: false };
 
-  if (!isMC && safeFacId) {
+  if (!isMC && safeFacId && profile.isDHS) {
     try {
       const dhsQuery = `
         SELECT 
@@ -641,6 +755,38 @@ async function checkNocCancel(facilityId) {
 }
 
 /**
+ * Check if item EDL category is permitted for NOC by facility type (358, 369, 365).
+ * Mirrors CheckNoCgategory() from CgmsclNocDHS.aspx.cs
+ */
+async function checkNoCategory(facilityTypeId, itemId) {
+  const query = `
+    SELECT SUM(edlindent) AS EDLINDENT,
+           SUM(edlcat) AS EDLCAT,
+           CASE WHEN SUM(edlindent) >= SUM(edlcat) THEN 'true' ELSE 'false' END AS CHECKNOCINDET
+    FROM (
+      SELECT 0 AS edlindent, edlcat FROM masitems WHERE itemid = :itemId
+      UNION
+      SELECT edlindent, 0 AS edlcat FROM masfacilitytypes WHERE facilitytypeid = :facilityTypeId
+    )
+  `;
+  try {
+    const res = await db.execute(
+      query,
+      { itemId, facilityTypeId: Number(facilityTypeId) || facilityTypeId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+    return Boolean(
+      res.rows &&
+      res.rows.length > 0 &&
+      String(res.rows[0].CHECKNOCINDET || '').toLowerCase() === 'true'
+    );
+  } catch (e) {
+    console.error('Error in checkNoCategory:', e);
+    return false;
+  }
+}
+
+/**
  * Check if item is active in annual indent.
  * Mirrors CheckItemIsActive(itemid) from CgmsclNocDHS.aspx.cs
  */
@@ -829,16 +975,20 @@ function toJsDateFromParts(parts) {
 }
 
 /**
- * Compute exact DME NOC item allocation and validation matching LocalPurchases_CgmsclNoc_1 (CgmsclNoc.aspx.cs).
+ * Compute NOC item allocation, Urgent NOC prompt, and validation for DME (CgmsclNoc.aspx.cs)
+ * or DHS (CgmsclNocDHS.aspx.cs).
  */
-async function computeDmeNocItemPlan({
+async function computeNocItemPlan({
+  mode = 'DME',
   facilityId,
+  facilityTypeId = null,
   itemId,
   absQty,
   unitCount = 1,
   whStock = 0,
   qcStock = 0,
   otherWhStock = 0,
+  balAiQty = 0,
   estDate = null,
   nocDate = null,
   whId = '0',
@@ -849,15 +999,23 @@ async function computeDmeNocItemPlan({
   todayParts = getTodayDateParts(),
   checkNocItemExistFn = checkMcNocItemExist,
   checkBalIndentQtyFn = checkMcBalIndentQty,
+  checkNoCategoryFn = checkNoCategory,
+  checkNocCancelFn = checkNocCancel,
 }) {
+  const isDhsMode = String(mode).toUpperCase() === 'DHS';
+  const isAyushMode = String(mode).toUpperCase() === 'AYUSH';
+  const nocExpiryAddDays = isAyushMode && String(facilityId || '').trim() === '23676' ? 60 : 30;
   const mAbsQty = Math.trunc(Number(absQty) || 0);
   const safeUnitCount = Math.max(1, Math.trunc(Number(unitCount) || 1));
   const mWHstock = Math.trunc(Number(whStock) || 0);
   const mWHstockQC = Math.trunc(Number(qcStock) || 0);
   let mOtherWHstk = Math.trunc(Number(otherWhStock) || 0);
+  const mBalIndentqty = Math.trunc(Number(balAiQty) || 0);
   let mWHID = whId ?? '0';
   const nocDateParts = parseDateParts(nocDate) || todayParts;
   let estDateParts = mWHstockQC > 0 ? parseDateParts(estDate) : null;
+  const ftStr = facilityTypeId !== undefined && facilityTypeId !== null ? String(facilityTypeId).trim() : '';
+  const requiresCategoryGate = isDhsMode && (ftStr === '358' || ftStr === '369' || ftStr === '365');
 
   let cachedItemExist = null;
   const hasAiItem = async () => {
@@ -873,6 +1031,22 @@ async function computeDmeNocItemPlan({
       cachedBalQty = Number(await checkBalIndentQtyFn(facilityId, itemId)) || 0;
     }
     return cachedBalQty;
+  };
+
+  const resolveDhsApproved = async (targetNos, remarkFn) => {
+    const rawCapped = mBalIndentqty >= targetNos ? targetNos : mBalIndentqty;
+    let qty = Math.max(0, Math.trunc(Number(rawCapped) || 0));
+    if (requiresCategoryGate) {
+      const catOk = await checkNoCategoryFn(ftStr, itemId);
+      if (!catOk) qty = 0;
+    }
+    return { qty, remarks: remarkFn(qty) };
+  };
+
+  const calcProRataEndDate = (approvedNos) => {
+    const divisor = Math.max(1, Math.trunc(mAbsQty / 30));
+    const day = Math.trunc(Math.max(0, approvedNos) / divisor);
+    return addDaysToParts(nocDateParts, day + 1);
   };
 
   let mStatus = 'N';
@@ -901,138 +1075,168 @@ async function computeDmeNocItemPlan({
 
     if (choice === 'YES') {
       mStatus = 'Y';
-      mApprovedQty = mAbsQty;
       mBookedQty = 0;
       mBookedFlag = null;
       spnoc = 'Y';
-      const st1 = addDaysToParts(nocDateParts, 30);
+      const st1 = addDaysToParts(nocDateParts, isDhsMode ? 30 : nocExpiryAddDays);
 
-      const bqty = Math.trunc(mBookedQty / safeUnitCount);
-      const aqty = Math.trunc(mAbsQty / safeUnitCount);
-      const whstockPacks = Math.trunc(mWHstock / safeUnitCount);
-      const qcqty = Math.trunc(mWHstockQC / safeUnitCount);
-      let appqty = Math.trunc(mApprovedQty / safeUnitCount);
+      if (isDhsMode) {
+        const res = await resolveDhsApproved(
+          mAbsQty,
+          (q) => `NOC Granted for ${q} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`
+        );
+        mApprovedQty = res.qty;
+        mcgmsclRemarks = res.remarks;
+      } else {
+        mApprovedQty = mAbsQty;
+        const bqty = Math.trunc(mBookedQty / safeUnitCount);
+        const aqty = Math.trunc(mAbsQty / safeUnitCount);
+        const whstockPacks = Math.trunc(mWHstock / safeUnitCount);
+        const qcqty = Math.trunc(mWHstockQC / safeUnitCount);
+        let appqty = Math.trunc(mApprovedQty / safeUnitCount);
 
-      if (isDmeType) {
-        if (appqty > 0 && bqty === 0) {
-          if (await hasAiItem()) {
-            const balIndent = await getBalIndentQty();
-            const totBalIndentQty = Math.trunc(balIndent) - bqty;
-            if (totBalIndentQty >= appqty) {
-              mcgmsclRemarks = `NOC Granted for ${appqty} as requested qty is not available in the WH.`;
-            } else if (totBalIndentQty > 0) {
-              if (totBalIndentQty < appqty) {
-                appqty = totBalIndentQty;
+        if (isDmeType) {
+          if (appqty > 0 && bqty === 0) {
+            if (await hasAiItem()) {
+              const balIndent = await getBalIndentQty();
+              const totBalIndentQty = Math.trunc(balIndent) - bqty;
+              if (totBalIndentQty >= appqty) {
+                mcgmsclRemarks = `NOC Granted for ${appqty} as requested qty is not available in the WH.`;
+              } else if (totBalIndentQty > 0) {
+                if (totBalIndentQty < appqty) {
+                  appqty = totBalIndentQty;
+                }
+              } else {
+                appqty = 0;
+                mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
+              }
+            } else {
+              throw new Error('Item Is not in Annual Indent 23-24. NOC can not generated.');
+            }
+          } else if (appqty > 0 && bqty > 0) {
+            if (await hasAiItem()) {
+              const balIndent = await getBalIndentQty();
+              const totBalIndentQty = Math.trunc(balIndent) - bqty;
+              if (totBalIndentQty >= appqty) {
+                // keep appqty
+              } else if (totBalIndentQty > 0) {
+                if (totBalIndentQty < appqty) {
+                  appqty = totBalIndentQty;
+                }
+              } else {
+                appqty = 0;
+                mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
               }
             } else {
               appqty = 0;
-              mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
+              mcgmsclRemarks = `NOC Granted for 0 qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
             }
-          } else {
-            throw new Error('Item Is not in Annual Indent 23-24. NOC can not generated.');
           }
-        } else if (appqty > 0 && bqty > 0) {
+        } else {
+          mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
+        }
+
+        return {
+          requiresConfirmation: false,
+          aqty,
+          whstockPacks,
+          qcqty,
+          bqty,
+          appqty,
+          mOtherWHstk,
+          mWHID,
+          mStatus,
+          mBookedFlag,
+          mcgmsclRemarks,
+          itemRemarks: finalItemRemarks,
+          estimatedDate: toJsDateFromParts(estDateParts),
+          spnoc,
+          isIwhTransfer,
+        };
+      }
+    } else {
+      // choice === 'NO' (nogvItemlistcontdition)
+      if (isDhsMode && mBalIndentqty < mAbsQty) {
+        throw new Error('Indent Qty is greater Than Balance Indent Qty');
+      }
+      isIwhTransfer = 'Y';
+      if (mOtherWHstk > 0 && mOtherWHstk < mAbsQty) {
+        mBookedFlag = 'B';
+        mBookedQty = mOtherWHstk;
+        mStatus = 'Y';
+        if (isDhsMode) {
+          const cappedNos = mBalIndentqty >= (mAbsQty - mOtherWHstk) ? (mAbsQty - mOtherWHstk) : mBalIndentqty;
+          const st = calcProRataEndDate(cappedNos);
+          const res = await resolveDhsApproved(
+            mAbsQty - mOtherWHstk,
+            (q) => `NOC ${mBookedQty} qty not granted as required quantity, but available in other Warehouse so you will provided after iwh shifting , and NOC Granted for ${q} qty upto ${formatSlashDateParts(st)} ONLY.`
+          );
+          mApprovedQty = res.qty;
+          mcgmsclRemarks = res.remarks;
+        } else {
+          mApprovedQty = mAbsQty - mOtherWHstk;
+          const st = calcProRataEndDate(mApprovedQty);
+          mcgmsclRemarks = `NOC ${mBookedQty} qty not granted as required quantity, but available in other Warehouse so you will provided after iwh shifting , and NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
+        }
+      } else {
+        mcgmsclRemarks = 'NOC not granted as required quantity, but available in other Warehouse so you will provided after iwh shifting';
+        mStatus = 'N';
+        mApprovedQty = 0;
+        mBookedQty = mAbsQty;
+        mBookedFlag = 'B';
+      }
+
+      if (!isDhsMode) {
+        return {
+          requiresConfirmation: false,
+          aqty: Math.trunc(mAbsQty / safeUnitCount),
+          whstockPacks: Math.trunc(mWHstock / safeUnitCount),
+          qcqty: Math.trunc(mWHstockQC / safeUnitCount),
+          bqty: Math.trunc(mBookedQty / safeUnitCount),
+          appqty: Math.trunc(mApprovedQty / safeUnitCount),
+          mOtherWHstk,
+          mWHID,
+          mStatus,
+          mBookedFlag,
+          mcgmsclRemarks,
+          itemRemarks: finalItemRemarks,
+          estimatedDate: toJsDateFromParts(estDateParts),
+          spnoc,
+          isIwhTransfer,
+        };
+      }
+    }
+  } else if (mWHstock === 0 && mWHstockQC === 0) {
+    // Branch 2: WHStock = 0, QC = 0 (and OtherWHStock = 0)
+    mStatus = 'Y';
+    const st1 = addDaysToParts(nocDateParts, isDhsMode ? 30 : nocExpiryAddDays);
+
+    if (isDhsMode) {
+      const res = await resolveDhsApproved(
+        mAbsQty,
+        (q) => `NOC Granted for ${q} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`
+      );
+      mApprovedQty = res.qty;
+      mcgmsclRemarks = res.remarks;
+    } else {
+      mApprovedQty = mAbsQty;
+      if (isDmeType) {
+        if (mApprovedQty > 0) {
           if (await hasAiItem()) {
-            const balIndent = await getBalIndentQty();
-            const totBalIndentQty = Math.trunc(balIndent) - bqty;
-            if (totBalIndentQty >= appqty) {
-              // keep appqty
-            } else if (totBalIndentQty > 0) {
-              if (totBalIndentQty < appqty) {
-                appqty = totBalIndentQty;
+            const balIndentQty1 = await getBalIndentQty();
+            if (balIndentQty1 > 0) {
+              if (balIndentQty1 < mApprovedQty) {
+                mApprovedQty = Math.trunc(balIndentQty1);
               }
-            } else {
-              appqty = 0;
               mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
             }
           } else {
-            appqty = 0;
             mcgmsclRemarks = `NOC Granted for 0 qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
           }
         }
       } else {
         mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
       }
-
-      return {
-        requiresConfirmation: false,
-        aqty,
-        whstockPacks,
-        qcqty,
-        bqty,
-        appqty,
-        mOtherWHstk,
-        mWHID,
-        mStatus,
-        mBookedFlag,
-        mcgmsclRemarks,
-        itemRemarks: finalItemRemarks,
-        estimatedDate: toJsDateFromParts(estDateParts),
-        spnoc,
-        isIwhTransfer,
-      };
-    }
-
-    // choice === 'NO' (nogvItemlistcontdition)
-    isIwhTransfer = 'Y';
-    if (mOtherWHstk > 0 && mOtherWHstk < mAbsQty) {
-      mBookedFlag = 'B';
-      mApprovedQty = mAbsQty - mOtherWHstk;
-      mBookedQty = mOtherWHstk;
-      const divisor = Math.max(1, Math.trunc(mAbsQty / 30));
-      const day = Math.trunc(mApprovedQty / divisor);
-      const st = addDaysToParts(nocDateParts, day + 1);
-      mcgmsclRemarks = `NOC ${mBookedQty} qty not granted as required quantity, but available in other Warehouse so you will provided after iwh shifting , and NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
-      mStatus = 'Y';
-    } else {
-      mcgmsclRemarks = 'NOC not granted as required quantity, but available in other Warehouse so you will provided after iwh shifting';
-      mStatus = 'N';
-      mApprovedQty = 0;
-      mBookedQty = mAbsQty;
-      mBookedFlag = 'B';
-    }
-
-    return {
-      requiresConfirmation: false,
-      aqty: Math.trunc(mAbsQty / safeUnitCount),
-      whstockPacks: Math.trunc(mWHstock / safeUnitCount),
-      qcqty: Math.trunc(mWHstockQC / safeUnitCount),
-      bqty: Math.trunc(mBookedQty / safeUnitCount),
-      appqty: Math.trunc(mApprovedQty / safeUnitCount),
-      mOtherWHstk,
-      mWHID,
-      mStatus,
-      mBookedFlag,
-      mcgmsclRemarks,
-      itemRemarks: finalItemRemarks,
-      estimatedDate: toJsDateFromParts(estDateParts),
-      spnoc,
-      isIwhTransfer,
-    };
-  }
-
-  // Branch 2: WHStock = 0, QC = 0 (and OtherWHStock = 0)
-  if (mWHstock === 0 && mWHstockQC === 0) {
-    mStatus = 'Y';
-    mApprovedQty = mAbsQty;
-    const st1 = addDaysToParts(nocDateParts, 30);
-
-    if (isDmeType) {
-      if (mApprovedQty > 0) {
-        if (await hasAiItem()) {
-          const balIndentQty1 = await getBalIndentQty();
-          if (balIndentQty1 > 0) {
-            if (balIndentQty1 < mApprovedQty) {
-              mApprovedQty = Math.trunc(balIndentQty1);
-            }
-            mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
-          }
-        } else {
-          mcgmsclRemarks = `NOC Granted for 0 qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
-        }
-      }
-    } else {
-      mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st1)}, as requested qty is not available in the WH.`;
     }
   } else if (mWHstock > 0 && mWHstock >= mAbsQty) {
     // Branch 3: Complete WH stock available
@@ -1043,24 +1247,33 @@ async function computeDmeNocItemPlan({
     mBookedFlag = 'B';
   } else if (mWHstock > 0 && mWHstock < mAbsQty) {
     // Branch 4: Partial WH stock available
-    mApprovedQty = mAbsQty - mWHstock;
     mBookedQty = mWHstock;
     mBookedFlag = 'B';
-    const divisor = Math.max(1, Math.trunc(mAbsQty / 30));
-    const day = Math.trunc(mApprovedQty / divisor);
-    const st = addDaysToParts(nocDateParts, day + 1);
     mStatus = 'Y';
 
-    if (isDmeType) {
-      if (mApprovedQty > 0) {
-        if (await hasAiItem()) {
-          mcgmsclRemarks = `${mBookedQty} qty is booked in WH, and NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
-        } else {
-          mcgmsclRemarks = `${mBookedQty} qty is booked in WH, and NOC Granted for 0 qty upto ${formatSlashDateParts(st)} ONLY.`;
-        }
-      }
+    if (isDhsMode) {
+      const preCap = mBalIndentqty >= (mAbsQty - mWHstock) ? (mAbsQty - mWHstock) : (mBalIndentqty > 0 ? mBalIndentqty : 0);
+      const st = calcProRataEndDate(preCap);
+      const res = await resolveDhsApproved(
+        mAbsQty - mWHstock,
+        (q) => `${mBookedQty} qty is booked in WH, and NOC Granted for ${q} qty upto ${formatSlashDateParts(st)} ONLY.`
+      );
+      mApprovedQty = res.qty;
+      mcgmsclRemarks = res.remarks;
     } else {
-      mcgmsclRemarks = `${mBookedQty} qty is booked in WH, and NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
+      mApprovedQty = mAbsQty - mWHstock;
+      const st = calcProRataEndDate(mApprovedQty);
+      if (isDmeType) {
+        if (mApprovedQty > 0) {
+          if (await hasAiItem()) {
+            mcgmsclRemarks = `${mBookedQty} qty is booked in WH, and NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
+          } else {
+            mcgmsclRemarks = `${mBookedQty} qty is booked in WH, and NOC Granted for 0 qty upto ${formatSlashDateParts(st)} ONLY.`;
+          }
+        }
+      } else {
+        mcgmsclRemarks = `${mBookedQty} qty is booked in WH, and NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
+      }
     }
   } else if (mWHstockQC > 0 && mWHstock === 0) {
     // Branch 5: WHStock = 0 and QC Pending > 0
@@ -1069,13 +1282,79 @@ async function computeDmeNocItemPlan({
       const isPast = diffCalendarDays(estDateParts, nocDateParts) < 0;
       if (isToday || isPast) {
         estDateParts = null;
-        mApprovedQty = mAbsQty;
-        let divisor = Math.round(Math.trunc(mAbsQty / 30));
-        if (divisor === 0) divisor = 1;
-        const day = Math.trunc(mApprovedQty / divisor);
-        const st = addDaysToParts(nocDateParts, day + 1);
+        mStatus = 'Y';
+        if (isDhsMode) {
+          const preCap = Math.max(0, mBalIndentqty >= mAbsQty ? mAbsQty : mBalIndentqty);
+          const st = calcProRataEndDate(preCap);
+          const res = await resolveDhsApproved(
+            mAbsQty,
+            (q) => `NOC Granted for ${q} qty upto ${formatSlashDateParts(st)} ONLY.`
+          );
+          mApprovedQty = res.qty;
+          mcgmsclRemarks = res.remarks;
+        } else {
+          mApprovedQty = mAbsQty;
+          const st = calcProRataEndDate(mApprovedQty);
+          if (isDmeType) {
+            if (mApprovedQty > 0) {
+              if (await hasAiItem()) {
+                mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
+              } else {
+                mcgmsclRemarks = `NOC Granted for 0 qty upto ${formatSlashDateParts(st)} ONLY.`;
+              }
+            }
+          } else {
+            mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
+          }
+        }
+      } else {
+        const days = diffCalendarDays(estDateParts, nocDateParts);
+        let targetQty = mAbsQty;
+        if (days !== 0) {
+          const req = Math.trunc((mAbsQty * days) / 30);
+          targetQty = req > mAbsQty ? mAbsQty : req;
+        }
+        const dt = addDaysToParts(nocDateParts, days);
+        const s = formatSlashDateParts(dt);
         mStatus = 'Y';
 
+        if (isDhsMode) {
+          const res = await resolveDhsApproved(
+            targetQty,
+            (q) => `NOC Granted for ${q} qty as per Clause-2 upto ${s}`
+          );
+          mApprovedQty = res.qty;
+          mcgmsclRemarks = res.remarks;
+        } else {
+          mApprovedQty = targetQty;
+          if (isDmeType) {
+            if (mApprovedQty > 0) {
+              if (await hasAiItem()) {
+                mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty as per Clause-2 upto ${s}`;
+              } else {
+                mcgmsclRemarks = `NOC Granted for 0 qty as per Clause-2 upto ${s}`;
+              }
+            }
+          } else {
+            mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty as per Clause-2 upto ${s}`;
+          }
+        }
+      }
+    } else {
+      estDateParts = null;
+      mStatus = 'Y';
+      if (isDhsMode) {
+        const preCap = Math.max(0, mBalIndentqty >= mAbsQty ? mAbsQty : mBalIndentqty);
+        const st = calcProRataEndDate(preCap);
+        const res = await resolveDhsApproved(
+          mAbsQty,
+          (q) => `NOC Granted for ${q} qty upto ${formatSlashDateParts(st)} ONLY.`
+        );
+        mApprovedQty = res.qty;
+        mcgmsclRemarks = res.remarks;
+      } else {
+        mApprovedQty = mAbsQty;
+        const st = calcProRataEndDate(mApprovedQty);
         if (isDmeType) {
           if (mApprovedQty > 0) {
             if (await hasAiItem()) {
@@ -1087,75 +1366,71 @@ async function computeDmeNocItemPlan({
         } else {
           mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
         }
-      } else {
-        const days = diffCalendarDays(estDateParts, nocDateParts);
-        if (days !== 0) {
-          const req = Math.trunc((mAbsQty * days) / 30);
-          mApprovedQty = req > mAbsQty ? mAbsQty : req;
-        } else {
-          mApprovedQty = mAbsQty;
-        }
-        const dt = addDaysToParts(nocDateParts, days);
-        const s = formatSlashDateParts(dt);
-        mStatus = 'Y';
-
-        if (isDmeType) {
-          if (mApprovedQty > 0) {
-            if (await hasAiItem()) {
-              mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty as per Clause-2 upto ${s}`;
-            } else {
-              mcgmsclRemarks = `NOC Granted for 0 qty as per Clause-2 upto ${s}`;
-            }
-          }
-        } else {
-          mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty as per Clause-2 upto ${s}`;
-        }
-      }
-    } else {
-      estDateParts = null;
-      mApprovedQty = mAbsQty;
-      const divisor = Math.max(1, Math.trunc(mAbsQty / 30));
-      const day = Math.trunc(mApprovedQty / divisor);
-      const st = addDaysToParts(nocDateParts, day + 1);
-      mStatus = 'Y';
-
-      if (isDmeType) {
-        if (mApprovedQty > 0) {
-          if (await hasAiItem()) {
-            mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
-          } else {
-            mcgmsclRemarks = `NOC Granted for 0 qty upto ${formatSlashDateParts(st)} ONLY.`;
-          }
-        }
-      } else {
-        mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty upto ${formatSlashDateParts(st)} ONLY.`;
       }
     }
   } else {
     mStatus = 'Y';
-    mApprovedQty = mAbsQty;
     mWHID = '0';
     mOtherWHstk = 0;
 
-    if (isDmeType) {
-      if (mApprovedQty > 0) {
-        if (await hasAiItem()) {
-          mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty of 1 month.`;
-        } else {
-          mcgmsclRemarks = `NOC Granted for 0 qty of 1 month.`;
-        }
-      }
+    if (isDhsMode) {
+      const res = await resolveDhsApproved(
+        mAbsQty,
+        (q) => `NOC Granted for ${q} qty of 1 month.`
+      );
+      mApprovedQty = res.qty;
+      mcgmsclRemarks = res.remarks;
     } else {
-      mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty of 1 month.`;
+      mApprovedQty = mAbsQty;
+      if (isDmeType) {
+        if (mApprovedQty > 0) {
+          if (await hasAiItem()) {
+            mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty of 1 month.`;
+          } else {
+            mcgmsclRemarks = `NOC Granted for 0 qty of 1 month.`;
+          }
+        }
+      } else {
+        mcgmsclRemarks = `NOC Granted for ${mApprovedQty} qty of 1 month.`;
+      }
     }
   }
 
-  // Post-calculation pack conversion & Annual Indent balance check (#region Save Data)
+  // Post-calculation pack conversion & validation (#region Save Data)
   const bqty = Math.trunc(mBookedQty / safeUnitCount);
   const aqty = Math.trunc(mAbsQty / safeUnitCount);
   const whstockPacks = Math.trunc(mWHstock / safeUnitCount);
   const qcqty = Math.trunc(mWHstockQC / safeUnitCount);
-  let appqty = Math.trunc(mApprovedQty / safeUnitCount);
+  let appqty = Math.trunc(Math.max(0, mApprovedQty) / safeUnitCount);
+
+  if (isDhsMode) {
+    if (appqty > 0 && (await checkNocCancelFn(facilityId))) {
+      throw new Error("NOC can't be Gengerated.(Suggestion :Please Cancel Previous NOC Or Generate Local PO On Previous NOC.)");
+    }
+    if (appqty <= 0 && bqty <= 0) {
+      throw new Error('This Drug is not in Your Annual Indent then NOC can not be Generated');
+    }
+
+    const isSpecialRemarksFac = ftStr === '364' || ftStr === '378' || ftStr === '371';
+    return {
+      requiresConfirmation: false,
+      aqty,
+      whstockPacks,
+      qcqty,
+      bqty,
+      appqty,
+      mOtherWHstk,
+      mWHID,
+      mStatus,
+      mBookedFlag,
+      mcgmsclRemarks: isSpecialRemarksFac ? mcgmsclRemarks : null,
+      computedRemarks: mcgmsclRemarks,
+      itemRemarks: finalItemRemarks,
+      estimatedDate: toJsDateFromParts(estDateParts),
+      spnoc,
+      isIwhTransfer,
+    };
+  }
 
   if (isDmeType) {
     if (appqty > 0 && bqty === 0) {
@@ -1196,7 +1471,7 @@ async function computeDmeNocItemPlan({
     }
   }
 
-  if (appqty <= 0 && bqty === 0) {
+  if (!isAyushMode && appqty <= 0 && bqty === 0) {
     throw new Error('NOC Not Granted');
   }
 
@@ -1220,12 +1495,48 @@ async function computeDmeNocItemPlan({
 }
 
 /**
+ * Compute exact DME NOC item allocation and validation matching CgmsclNoc.aspx.cs.
+ */
+async function computeDmeNocItemPlan(params) {
+  return computeNocItemPlan({ ...params, mode: 'DME', isDmeType: params?.isDmeType ?? true });
+}
+
+/**
+ * Compute exact DHS NOC item allocation and validation matching CgmsclNocDHS.aspx.cs.
+ */
+async function computeDhsNocItemPlan(params) {
+  return computeNocItemPlan({ ...params, mode: 'DHS', isDmeType: false });
+}
+
+/**
+ * Compute exact AYUSH NOC item allocation and validation matching CgmsclNocAyush.aspx.cs.
+ */
+async function computeAyushNocItemPlan(params) {
+  return computeNocItemPlan({ ...params, mode: 'AYUSH', isDmeType: false });
+}
+
+/**
+ * Compute exact Other facility NOC item allocation matching LocalPurchases_CgmsclNoc_1 (CgmsclNoc.aspx.cs non-364/378).
+ */
+async function computeOtherNocItemPlan(params) {
+  return computeNocItemPlan({ ...params, mode: 'OTHER', isDmeType: false });
+}
+
+async function selectNocItemPlan(profile, useMcFlag, planParams) {
+  if (useMcFlag) return computeDmeNocItemPlan({ ...planParams, isDmeType: true });
+  if (profile.isDHS) return computeDhsNocItemPlan(planParams);
+  if (profile.isAYUSH) return computeAyushNocItemPlan(planParams);
+  return computeOtherNocItemPlan(planParams);
+}
+
+/**
  * Save an item into MASCGMSCNOCITEMS.
  * Implements business rules, validations, and storage for monthly indent / NOC items.
  */
 async function saveNocItem({
   nocId, facilityId, itemId, requestedqty, stockInHand, itemRemarks,
-  isMC = false, urgentNoc = null, urgentRemark = null
+  isMC = false, facilityTypeId = null, hodId = null, userType = null,
+  urgentNoc = null, urgentRemark = null
 }) {
   // 1. Get warehouse ID
   const whQuery = `SELECT warehouseid FROM masfacilitywh WHERE facilityid = :facilityId`;
@@ -1251,51 +1562,60 @@ async function saveNocItem({
     throw new Error("This item is already added to this Request. Please edit the existing item below.");
   }
 
+  const profile = await resolveFacilityIndentProfile(facilityId, { facilityTypeId, hodId, userType, isMC });
+  const useMcFlag = Boolean(isMC || profile.isDME);
+
   // 4. Fetch dynamic stock & indent details
-  const stock = await getItemStockDetails(facilityId, itemId, isMC);
+  const stock = await getItemStockDetails(facilityId, itemId, useMcFlag);
   const mWHstock = Number(stock.whStock) || 0;
   const mWHstockQC = Number(stock.qcStock) || 0;
   const mOtherWHstk = Number(stock.otherWhStock) || 0;
   const mStockInhand = stockInHand !== undefined && stockInHand !== null ? Number(stockInHand) : (Number(stock.facStock) || 0);
   const mEstimatedDate = stock.estDate || null;
 
-  if (isMC) {
+  if (useMcFlag || profile.isDHS || profile.isAYUSH || profile.isOTHER) {
     const nocHeader = await getNocById(nocId);
-    const plan = await computeDmeNocItemPlan({
+    const planParams = {
       facilityId,
+      facilityTypeId: profile.facilityTypeId,
       itemId,
       absQty: mAbsQty,
       unitCount,
       whStock: mWHstock,
       qcStock: mWHstockQC,
       otherWhStock: mOtherWHstk,
+      balAiQty: Number(stock.balAiQty) || 0,
       estDate: mEstimatedDate,
       nocDate: nocHeader?.NOCDATE || null,
       whId,
       itemRemarks,
       urgentNoc,
       urgentRemark,
-      isDmeType: true,
-    });
+    };
+    const plan = await selectNocItemPlan(profile, useMcFlag, planParams);
 
     if (plan.requiresConfirmation) {
       return plan;
     }
 
-    const dmeQuery = `
+    const isCmhoAppliedFac = profile.isDHS && (profile.facilityTypeId === '352' || profile.facilityTypeId === '353');
+    const extraCol = isCmhoAppliedFac ? ', CMHOAPPLIEDDTTIME' : '';
+    const extraVal = isCmhoAppliedFac ? ', SYSDATE' : '';
+
+    const insertPlanQuery = `
       INSERT INTO MASCGMSCNOCITEMS
         (NOCID, ITEMID, REQUESTEDQTY, WHSTOCK, ITEMREMARKS,
          WHSTOCKQCPENDING, ESTIMATEDDATE, WHID, CGMSCLREMARKS,
          OTHERWHSTOCK, STATUS, APPROVEDQTY, BOOKEDQTY, BOOKEDFLAG, STOCKINHAND,
-         SPNOC, ISIWHTRANSFER, ENTRY_DATE)
+         SPNOC, ISIWHTRANSFER, ENTRY_DATE${extraCol})
       VALUES
         (:nocId, :itemId, :requestedqty, :whStock, :itemRemarks,
          :whStockQcPending, :estimatedDate, :whId, :cgmsclRemarks,
          :otherWhStock, :status, :approvedQty, :bookedQty, :bookedFlag, :stockInHand,
-         :spnoc, :isIwhTransfer, SYSDATE)
+         :spnoc, :isIwhTransfer, SYSDATE${extraVal})
       RETURNING SR INTO :nocItemId
     `;
-    const dmeBinds = {
+    const insertPlanBinds = {
       nocId,
       itemId,
       requestedqty: plan.aqty,
@@ -1315,8 +1635,8 @@ async function saveNocItem({
       isIwhTransfer: plan.isIwhTransfer,
       nocItemId: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER }
     };
-    const dmeResult = await db.execute(dmeQuery, dmeBinds, { autoCommit: true });
-    return dmeResult.outBinds.nocItemId[0];
+    const planResult = await db.execute(insertPlanQuery, insertPlanBinds, { autoCommit: true });
+    return planResult.outBinds.nocItemId[0];
   }
 
   const {
@@ -1395,14 +1715,18 @@ async function saveNocItem({
  */
 async function updateNocItem({
   nocItemId, facilityId = null, requestedqty, stockInHand, itemRemarks,
-  isMC = false, urgentNoc = null, urgentRemark = null
+  isMC = false, facilityTypeId = null, hodId = null, userType = null,
+  urgentNoc = null, urgentRemark = null
 }) {
   const fetchQuery = `
     SELECT b.NOCID, b.ITEMID, b.WHSTOCK, b.WHSTOCKQCPENDING, b.OTHERWHSTOCK, b.STATUS, b.WHID,
-           m.FACILITYID, TO_CHAR(m.NOCDATE, 'dd-mm-yyyy') AS NOCDATE, mi.UNITCOUNT
+           m.FACILITYID, TO_CHAR(m.NOCDATE, 'dd-mm-yyyy') AS NOCDATE, mi.UNITCOUNT,
+           f.FACILITYTYPEID, ft.HODID
     FROM MASCGMSCNOCITEMS b
     INNER JOIN MASCGMSCNOC m ON m.NOCID = b.NOCID
     INNER JOIN MASITEMS mi ON mi.ITEMID = b.ITEMID
+    LEFT JOIN MASFACILITIES f ON f.FACILITYID = m.FACILITYID
+    LEFT JOIN MASFACILITYTYPES ft ON ft.FACILITYTYPEID = f.FACILITYTYPEID
     WHERE b.SR = :nocItemId
   `;
   const res = await db.execute(fetchQuery, { nocItemId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
@@ -1415,33 +1739,45 @@ async function updateNocItem({
   if (mAbsQty % unitCount !== 0) throw new Error(`Enter Quantity Should be Multiple of ${unitCount}`);
 
   const mStockInhand = stockInHand !== undefined ? Number(stockInHand) : 0;
+  const resolvedFacId = facilityId || row.FACILITYID;
+  const profile = await resolveFacilityIndentProfile(resolvedFacId, {
+    facilityTypeId: facilityTypeId ?? row.FACILITYTYPEID,
+    hodId: hodId ?? row.HODID,
+    userType,
+    isMC,
+  });
+  const useMcFlag = Boolean(isMC || profile.isDME);
 
-  if (isMC) {
-    const resolvedFacId = facilityId || row.FACILITYID;
-    const stock = await getItemStockDetails(resolvedFacId, row.ITEMID, true);
-    const plan = await computeDmeNocItemPlan({
+  if (useMcFlag || profile.isDHS || profile.isAYUSH || profile.isOTHER) {
+    const stock = await getItemStockDetails(resolvedFacId, row.ITEMID, useMcFlag);
+    const planParams = {
       facilityId: resolvedFacId,
+      facilityTypeId: profile.facilityTypeId,
       itemId: row.ITEMID,
       absQty: mAbsQty,
       unitCount,
       whStock: Number(stock.whStock) || 0,
       qcStock: Number(stock.qcStock) || 0,
       otherWhStock: Number(stock.otherWhStock) || 0,
+      balAiQty: Number(stock.balAiQty) || 0,
       estDate: stock.estDate || null,
       nocDate: row.NOCDATE || null,
       whId: row.WHID || 0,
       itemRemarks,
       urgentNoc,
       urgentRemark,
-      isDmeType: true,
-    });
+    };
+    const plan = await selectNocItemPlan(profile, useMcFlag, planParams);
 
     if (plan.requiresConfirmation) {
       return plan;
     }
 
+    const isCmhoAppliedFac = profile.isDHS && (profile.facilityTypeId === '352' || profile.facilityTypeId === '353');
+    const cmhoSetClause = isCmhoAppliedFac ? ',\n        CMHOAPPLIEDDTTIME = SYSDATE' : '';
+
     // Preserve exact C# Update column set in MASCGMSCNOCITEMS
-    const dmeUpdateQuery = `
+    const planUpdateQuery = `
       UPDATE MASCGMSCNOCITEMS SET
         REQUESTEDQTY     = :aqty,
         WHSTOCK          = :whstockPacks,
@@ -1449,11 +1785,11 @@ async function updateNocItem({
         WHSTOCKQCPENDING = :qcqty,
         BOOKEDQTY        = :bqty,
         APPROVEDQTY      = :appqty,
-        STOCKINHAND      = :stockInHand
+        STOCKINHAND      = :stockInHand${cmhoSetClause}
       WHERE SR = :nocItemId
     `;
     await db.execute(
-      dmeUpdateQuery,
+      planUpdateQuery,
       {
         nocItemId,
         aqty: plan.aqty,
@@ -2388,9 +2724,10 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
              nvl(Noc.NOcQty,0)*nvl(m.unitcount,1) NOcQty,
              (Indentqty+nvl(ITR.TranQtyRecv,0)) as totRecv,
              ((((nvl(issueqty,0)+nvl(Noc.NOcQty,0)))*nvl(m.unitcount,1) )+nvl(ITI.TranIssueQty,0)) as toIssue,
-             nvl((nvl(Indentqty,0)+nvl(ITR.TranQtyRecv,0))-(( ( nvl(issueqty,0)+nvl(Noc.NOcQty,0) )*nvl(m.unitcount,1) )+nvl(ITI.TranIssueQty,0)),0) BalIndentqty,
+             nvl((nvl(Indentqty,0)+nvl(rf.FRReceiptqty,0)+nvl(ITR.TranQtyRecv,0))-(( ( nvl(issueqty,0)+nvl(Noc.NOcQty,0) )*nvl(m.unitcount,1) )+nvl(ITI.TranIssueQty,0)),0) BalIndentqty,
              nvl(ITR.TranQtyRecv,0) as TranQtyRecv,
-             nvl(ITI.TranIssueQty,0) as TranIssueQty 
+             nvl(ITI.TranIssueQty,0) as TranIssueQty,
+             nvl(rf.FRReceiptqty,0) as FRReceiptqty
       from masitems m
       left outer join (
         select ai.itemid, round(nvl(ai.cmhodistqty,0),0) as Indentqty, nvl(m.unitcount,1) unitcount
@@ -2443,7 +2780,35 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
           where a.status='C' and a.accyrsetid in (select accyrsetid from masaccyearsettings where sysdate between startdate and enddate)
             and ai.fromfacilityid = :facilityId and itemid = :itemId 
         ) group by itemid
-      ) ITI on ITI.itemid = :itemId 
+      ) ITI on ITI.itemid = :itemId
+      left outer join
+      (
+        select fr.ITEMID, sum(nvl(wr.Receiptqty, 0)) as FRReceiptqty
+        from (
+          select fs.issueid, fsi.itemid, sum(fst.issueqty) as issueqty
+          from tbfacilityissues fs
+          inner join tbfacilityissueitems fsi on fsi.issueid = fs.issueid
+          inner join tbfacilityoutwards fst on fst.issueitemid = fsi.issueitemid
+          where fs.issuetype = 'RF' and fs.status = 'C'
+            and fs.facilityid = :facilityId and fsi.itemid = :itemId
+            and fs.issuedate between (select startdate from masaccyearsettings where sysdate between startdate and enddate and rownum = 1)
+                                 and (select enddate from masaccyearsettings where sysdate between startdate and enddate and rownum = 1)
+          group by fs.issueid, fsi.itemid
+        ) fr
+        inner join (
+          select r.receiptid, ri.itemid, r.issueid, sum(rb.absrqty) * nvl(m.unitcount, 1) as Receiptqty
+          from tbreceipts r
+          inner join tbreceiptitems ri on ri.receiptid = r.receiptid
+          inner join tbreceiptbatches rb on rb.RECEIPTITEMID = ri.RECEIPTITEMID
+          inner join masitems m on m.itemid = ri.itemid
+          where r.status = 'C' and r.receipttype = 'RF'
+            and r.receiptdate between (select startdate from masaccyearsettings where sysdate between startdate and enddate and rownum = 1)
+                                  and (select enddate from masaccyearsettings where sysdate between startdate and enddate and rownum = 1)
+            and r.facilityid = :facilityId and m.itemid = :itemId
+          group by r.receiptid, ri.itemid, r.issueid, m.unitcount
+        ) wr on wr.issueid = fr.issueid and wr.itemid = fr.itemid
+        group by fr.ITEMID
+      ) rf on rf.itemid = m.itemid
       where m.itemid = :itemId
     `;
 
@@ -2587,7 +2952,7 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
   const estDate = estDateRes.rows.length > 0 ? estDateRes.rows[0].ESTDATE : null;
   const facStock = facStockRes.rows.length > 0 ? facStockRes.rows[0].FACSTOCK : 0;
 
-  let balAiQty = 0, aiQty = 0, whIssueQty = 0, nocQty = 0, tranIssueQty = 0, tranQtyRecv = 0;
+  let balAiQty = 0, aiQty = 0, whIssueQty = 0, nocQty = 0, tranIssueQty = 0, tranQtyRecv = 0, frReceiptQty = 0;
   if (aiRes.rows.length > 0) {
     const aRow = aiRes.rows[0];
     if (isMC) {
@@ -2602,6 +2967,7 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
       nocQty = Number(aRow.NOCQTY) || 0;
       tranIssueQty = Number(aRow.TRANISSUEQTY) || 0;
       tranQtyRecv = Number(aRow.TRANQTYRECV) || 0;
+      frReceiptQty = Number(aRow.FRRECEIPTQTY) || 0;
     }
   }
 
@@ -2623,6 +2989,7 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
     balAiQty,
     tranIssueQty,
     tranQtyRecv,
+    frReceiptQty,
     otherWhStock,
     unitCount,
     strength,
@@ -2659,9 +3026,15 @@ module.exports = {
   getOtherItemForFacility,
   getItemStockDetails,
   checkNocCancel,
+  checkNoCategory,
   checkItemIsActive,
   checkMcNocItemExist,
   checkMcBalIndentQty,
+  computeNocItemPlan,
   computeDmeNocItemPlan,
+  computeDhsNocItemPlan,
+  computeAyushNocItemPlan,
+  computeOtherNocItemPlan,
+  resolveFacilityIndentProfile,
   isItemExist,
 };

@@ -1,5 +1,10 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
+const shcMariaSyncService = require('../services/shcMariaSyncService');
+
+async function disableParallelDml(connection) {
+    await connection.execute('ALTER SESSION DISABLE PARALLEL DML');
+}
 
 async function getTransfers(facilityId, accYrSetId, status) {
     let statusClause = '';
@@ -230,6 +235,8 @@ async function saveIssueHeader(data) {
     let connection;
     try {
         connection = await db.getConnection();
+        await disableParallelDml(connection);
+        let savedIssueId;
 
         if (data.issueId && Number(data.issueId) > 0) {
             const updateQuery = `
@@ -249,30 +256,37 @@ async function saveIssueHeader(data) {
                 issueDate: data.issueDate,
                 requestBy: data.requestBy || '',
                 issueId: Number(data.issueId)
-            }, { autoCommit: true });
-            return Number(data.issueId);
+            });
+            savedIssueId = Number(data.issueId);
+        } else {
+            const query = `
+                INSERT INTO tbFacilityIssues 
+                (FacilityID, IssueNo, IssueDate, TOFACILITYID, WRequestBy, ISSUETYPE, IssueEDL, FacIndentID) 
+                VALUES (:facilityId, :issueNo, TO_DATE(:issueDate, 'YYYY-MM-DD'), :toFacilityId, :requestBy, 'SP', 1, :facIndentId)
+                RETURNING IssueID INTO :newId
+            `;
+            
+            const binds = {
+                facilityId: Number(data.facilityId),
+                issueNo: data.issueNo,
+                issueDate: data.issueDate,
+                toFacilityId: Number(data.toFacilityId),
+                requestBy: data.requestBy || '',
+                facIndentId: Number(data.facIndentId),
+                newId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
+            };
+            
+            const result = await connection.execute(query, binds);
+            savedIssueId = result.outBinds.newId[0];
         }
 
-        const query = `
-            INSERT INTO tbFacilityIssues 
-            (FacilityID, IssueNo, IssueDate, TOFACILITYID, WRequestBy, ISSUETYPE, IssueEDL, FacIndentID) 
-            VALUES (:facilityId, :issueNo, TO_DATE(:issueDate, 'YYYY-MM-DD'), :toFacilityId, :requestBy, 'SP', 1, :facIndentId)
-            RETURNING IssueID INTO :newId
-        `;
-        
-        const binds = {
-            facilityId: Number(data.facilityId),
-            issueNo: data.issueNo,
-            issueDate: data.issueDate,
-            toFacilityId: Number(data.toFacilityId),
-            requestBy: data.requestBy || '',
-            facIndentId: Number(data.facIndentId),
-            newId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
-        };
-        
-        const result = await connection.execute(query, binds, { autoCommit: true });
-        return result.outBinds.newId[0];
+        await shcMariaSyncService.syncIssueHeader(connection, savedIssueId);
+        await connection.commit();
+        return savedIssueId;
     } catch (error) {
+        if (connection) {
+            try { await connection.rollback(); } catch (_) {}
+        }
         console.error("Error saving issue header:", error);
         throw error;
     } finally {
@@ -502,6 +516,7 @@ async function saveIssueItem(data) {
     let connection;
     try {
         connection = await db.getConnection();
+        await disableParallelDml(connection);
         
         const issueQtyNum = Number(data.issueQty || 0);
         const curStockNum = Number(data.curStock || 0);
@@ -552,7 +567,7 @@ async function saveIssueItem(data) {
                 newId: { type: oracledb.NUMBER, dir: oracledb.BIND_OUT }
             };
             
-            const result = await connection.execute(query, binds, { autoCommit: true });
+            const result = await connection.execute(query, binds);
             issueItemId = result.outBinds.newId[0];
         } else {
             const query = `
@@ -569,13 +584,18 @@ async function saveIssueItem(data) {
                 issueQty: issueQtyNum,
                 issueItemId: Number(issueItemId)
             };
-            await connection.execute(query, binds, { autoCommit: true });
+            await connection.execute(query, binds);
         }
         
         await generateOutwards(connection, data.facilityId, data.itemId, issueQtyNum, issueItemId);
+        await shcMariaSyncService.syncIssueItem(connection, Number(data.issueId), issueItemId);
+        await connection.commit();
         
         return issueItemId;
     } catch (error) {
+        if (connection) {
+            try { await connection.rollback(); } catch (_) {}
+        }
         console.error("Error saving issue item:", error);
         throw error;
     } finally {
@@ -591,7 +611,7 @@ async function saveIssueItem(data) {
 
 async function generateOutwards(connection, facilityId, itemId, issueQty, issueItemId) {
     // Clear old outwards for this item
-    await connection.execute(`DELETE FROM tbFacilityOutwards WHERE IssueItemID = :issueItemId`, { issueItemId }, { autoCommit: true });
+    await connection.execute(`DELETE FROM tbFacilityOutwards WHERE IssueItemID = :issueItemId`, { issueItemId });
     
     if (issueQty <= 0) return;
     
@@ -635,7 +655,7 @@ async function generateOutwards(connection, facilityId, itemId, issueQty, issueI
         await connection.execute(`
             INSERT INTO tbFacilityOutwards (IssueItemID, ItemID, Inwno, FacReceiptItemID, IssueQty, Status, Issued)
             VALUES (:issueItemId, :itemId, :inwno, :facReceiptItemId, :qtyToIssue, 'I', 0)
-        `, { issueItemId: Number(issueItemId), itemId: Number(itemId), inwno, facReceiptItemId, qtyToIssue }, { autoCommit: true });
+        `, { issueItemId: Number(issueItemId), itemId: Number(itemId), inwno, facReceiptItemId, qtyToIssue });
         
         remainingQty -= qtyToIssue;
     }
@@ -648,10 +668,22 @@ async function deleteIssueItem(issueItemId) {
     let connection;
     try {
         connection = await db.getConnection();
-        await connection.execute(query1, { issueItemId });
-        await connection.execute(query2, { issueItemId }, { autoCommit: true });
+        await disableParallelDml(connection);
+        const mRes = await connection.execute(
+            `SELECT MISSUEITEMID FROM tbFacilityIssueItems WHERE IssueItemID = :issueItemId`,
+            { issueItemId: Number(issueItemId) }
+        );
+        const mIssueItemId = mRes.rows?.[0]?.[0] || null;
+
+        await connection.execute(query1, { issueItemId: Number(issueItemId) });
+        await connection.execute(query2, { issueItemId: Number(issueItemId) });
+        await shcMariaSyncService.deleteIssueItem(mIssueItemId);
+        await connection.commit();
         return true;
     } catch (error) {
+        if (connection) {
+            try { await connection.rollback(); } catch (_) {}
+        }
         console.error("Error deleting issue item:", error);
         throw error;
     } finally {
@@ -669,6 +701,7 @@ async function completeIssue(issueId) {
     let connection;
     try {
         connection = await db.getConnection();
+        await disableParallelDml(connection);
         const idNum = Number(issueId);
 
         const itemsCheck = await connection.execute(
@@ -732,10 +765,15 @@ async function completeIssue(issueId) {
         await connection.execute(q1, { issueId: idNum });
         await connection.execute(q2, { issueId: idNum });
         await connection.execute(q3, { issueId: idNum });
-        await connection.execute(q4, { issueId: idNum }, { autoCommit: true });
+        await connection.execute(q4, { issueId: idNum });
+        await shcMariaSyncService.completeIssue(connection, idNum);
+        await connection.commit();
         
         return true;
     } catch (error) {
+        if (connection) {
+            try { await connection.rollback(); } catch (_) {}
+        }
         console.error("Error completing issue:", error);
         throw error;
     } finally {
@@ -776,13 +814,15 @@ async function deleteIssueHeader(issueId) {
     let connection;
     try {
         connection = await db.getConnection();
+        await disableParallelDml(connection);
         const idNum = Number(issueId);
 
         const statusRes = await connection.execute(
-            `SELECT NVL(Status, 'IN') FROM tbFacilityIssues WHERE IssueID = :issueId`,
+            `SELECT NVL(Status, 'IN'), MISSUEID FROM tbFacilityIssues WHERE IssueID = :issueId`,
             { issueId: idNum }
         );
         const status = statusRes.rows?.[0]?.[0];
+        const mIssueId = statusRes.rows?.[0]?.[1] || null;
         if (status === 'C') {
             const err = new Error('Completed issue cannot be deleted.');
             err.statusCode = 400;
@@ -799,10 +839,16 @@ async function deleteIssueHeader(issueId) {
         );
         await connection.execute(
             `DELETE FROM tbFacilityIssues WHERE IssueID = :issueId`,
-            { issueId: idNum },
-            { autoCommit: true }
+            { issueId: idNum }
         );
+        await shcMariaSyncService.deleteIssueHeader(mIssueId);
+        await connection.commit();
         return true;
+    } catch (error) {
+        if (connection) {
+            try { await connection.rollback(); } catch (_) {}
+        }
+        throw error;
     } finally {
         if (connection) {
             try {
