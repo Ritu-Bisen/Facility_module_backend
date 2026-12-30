@@ -514,10 +514,8 @@ async function freezeDaoIndent(facilityId, finYearId) {
         and districtid in (select distinct districtid from masfacilities where facilityid = :facId) 
         and facilityid not in (:facId)
     `;
-    const [resSubmitted, resTotal] = await Promise.all([
-      connection.execute(strSubmitted, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
-      connection.execute(strTotal, { facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT }),
-    ]);
+    const resSubmitted = await connection.execute(strSubmitted, { fyId, facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    const resTotal = await connection.execute(strTotal, { facId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     const submittedCount = Number(resSubmitted.rows?.[0]?.CNT || 0);
     const totalCount = Number(resTotal.rows?.[0]?.CNT || 0);
 

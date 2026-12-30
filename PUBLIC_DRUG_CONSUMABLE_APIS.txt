@@ -4,7 +4,7 @@ PUBLIC DRUG & CONSUMABLE APIs DOCUMENTATION
 Base Prefix : /api/public/drug-consumable
 Auth        : None (All endpoints below are public; no JWT token required)
 Content-Type: application/json
-Default Port: 3001 (http://localhost:3001/api/public/drug-consumable)
+Default Port: 3002 (http://localhost:3002/api/public/drug-consumable)
 Note        : All endpoints use HTTP GET (no JSON request body; filters &
               pagination are passed via query parameters).
 ================================================================================

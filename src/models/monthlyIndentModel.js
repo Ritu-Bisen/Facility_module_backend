@@ -1,8 +1,37 @@
 const db = require('../config/db');
 const oracledb = require('oracledb');
 const cache = require('../utils/memoryCache');
+const logger = require('../utils/logger');
 
 const MASTER_TTL_MS = 5 * 60 * 1000;
+const NOC_ITEMS_ENRICH_CONCURRENCY = 3;
+const STOCK_DETAILS_SUBQUERY_CONCURRENCY = 3;
+
+async function mapWithConcurrency(items, concurrency, worker) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency || 1, items.length));
+  const results = new Array(items.length);
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      const current = nextIndex++;
+      results[current] = await worker(items[current], current);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+function isFatalDbError(err) {
+  if (!err) return false;
+  if (typeof db.isPoolExhaustedError === 'function' && db.isPoolExhaustedError(err)) return true;
+  if (typeof db.isBrokenConnectionError === 'function' && db.isBrokenConnectionError(err)) return true;
+  if (typeof db.isQueryTimeoutError === 'function' && db.isQueryTimeoutError(err)) return true;
+  const msg = err?.message || '';
+  return /NJS-(003|018|040|047|123|500|503|511|516|521)|DPI-(1067|1080)|ORA-(01012|01013|02396|03113|03114|03135|12170|12514|12541)/i.test(msg);
+}
 
 /**
  * Fetch the list of Monthly Indent / NOC requests for a facility.
@@ -579,28 +608,32 @@ async function getNocItems(nocId, facilityId = null, isMC = false, opts = {}) {
   const result = await db.execute(query, { nocId: safeNocId }, { outFormat: oracledb.OUT_FORMAT_OBJECT });
   
   if (safeFacId && result.rows && result.rows.length > 0) {
-    await Promise.all(result.rows.map(async (row) => {
-      try {
-        const stockDetails = await getItemStockDetails(safeFacId, row.ITEMID, isMC);
-        if (row.WHSTOCK === null || row.WHSTOCK === undefined) row.WHSTOCK = stockDetails.whStock;
-        if (row.WHSTOCKQCPENDING === null || row.WHSTOCKQCPENDING === undefined) row.WHSTOCKQCPENDING = stockDetails.qcStock;
-        if (row.OTHERWHSTOCK === null || row.OTHERWHSTOCK === undefined) row.OTHERWHSTOCK = stockDetails.otherWhStock;
-        if (!row.ESTIMATEDDATE) row.ESTIMATEDDATE = stockDetails.estDate;
-        row.AIQTY = stockDetails.aiQty ?? 0;
-        row.WHISSUEQTY = stockDetails.whIssueQty ?? 0;
-        row.NOCQTY = stockDetails.nocQty ?? 0;
-        row.BALAIQTY = stockDetails.balAiQty ?? 0;
-        row.TRANISSUEQTY = stockDetails.tranIssueQty ?? 0;
-        row.TRANQTYRECV = stockDetails.tranQtyRecv ?? 0;
-        if (!row.STRENGTH1) row.STRENGTH1 = stockDetails.strength;
-        if (!row.UNIT) row.UNIT = stockDetails.sku;
-        row.UNITCOUNT = stockDetails.unitCount ?? 1;
-        row.ITEMTYPENAME = stockDetails.itemTypeName;
-        row.EDLTYPE = stockDetails.edlType;
-      } catch (err) {
-        console.error('Error fetching dynamic stock for saved item:', err);
-      }
-    }));
+    // Resolve facility warehouseId once instead of repeating whQuery for every row
+    const whRes = await db.execute(
+      `SELECT warehouseid FROM masfacilitywh WHERE facilityid = :facilityId`,
+      { facilityId: safeFacId },
+      { outFormat: oracledb.OUT_FORMAT_OBJECT }
+    );
+    const cachedWhId = whRes.rows && whRes.rows.length > 0 ? whRes.rows[0].WAREHOUSEID : '0';
+
+    await mapWithConcurrency(result.rows, NOC_ITEMS_ENRICH_CONCURRENCY, async (row) => {
+      const stockDetails = await getItemStockDetails(safeFacId, row.ITEMID, isMC, { whId: cachedWhId });
+      if (row.WHSTOCK === null || row.WHSTOCK === undefined) row.WHSTOCK = stockDetails.whStock;
+      if (row.WHSTOCKQCPENDING === null || row.WHSTOCKQCPENDING === undefined) row.WHSTOCKQCPENDING = stockDetails.qcStock;
+      if (row.OTHERWHSTOCK === null || row.OTHERWHSTOCK === undefined) row.OTHERWHSTOCK = stockDetails.otherWhStock;
+      if (!row.ESTIMATEDDATE) row.ESTIMATEDDATE = stockDetails.estDate;
+      row.AIQTY = stockDetails.aiQty ?? 0;
+      row.WHISSUEQTY = stockDetails.whIssueQty ?? 0;
+      row.NOCQTY = stockDetails.nocQty ?? 0;
+      row.BALAIQTY = stockDetails.balAiQty ?? 0;
+      row.TRANISSUEQTY = stockDetails.tranIssueQty ?? 0;
+      row.TRANQTYRECV = stockDetails.tranQtyRecv ?? 0;
+      if (!row.STRENGTH1) row.STRENGTH1 = stockDetails.strength;
+      if (!row.UNIT) row.UNIT = stockDetails.sku;
+      row.UNITCOUNT = stockDetails.unitCount ?? 1;
+      row.ITEMTYPENAME = stockDetails.itemTypeName;
+      row.EDLTYPE = stockDetails.edlType;
+    });
   }
 
   return result.rows || [];
@@ -2627,7 +2660,7 @@ WHERE tb.issuetype = 'NO' and sysdate between ay.startdate and ay.enddate
   return result.rows;
 }
 
-async function getItemStockDetails(facilityId, itemId, isMC = false) {
+async function getItemStockDetails(facilityId, itemId, isMC = false, options = {}) {
   const whQuery = `SELECT warehouseid FROM masfacilitywh WHERE facilityid = :facilityId`;
   const itemDetailsQuery = `
     SELECT NVL(m.UNITCOUNT, 1) AS UNITCOUNT,
@@ -2869,20 +2902,35 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
       having sum(nvl(A.ReadyForIssue,0)) >0 or sum(nvl(A.Pending,0)) >0 )
     `;
 
-  const execSafe = (sql, binds) =>
-    db.execute(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT }).catch((e) => {
-      console.error('getItemStockDetails sub-query error:', e.message);
+  const execQuery = async (label, sql, binds, { optional = false } = {}) => {
+    try {
+      return await db.execute(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
+    } catch (err) {
+      const code = err?.code || err?.errorNum || 'N/A';
+      logger.error(`getItemStockDetails [${label}] failed [code=${code}]: ${err.message}`);
+      if (!optional || isFatalDbError(err)) {
+        throw err;
+      }
       return { rows: [] };
-    });
+    }
+  };
 
-  // Round-trip 1: fetch warehouseId, item metadata, facility stock, AI details, and other WH stock concurrently
-  const [whRes, itemRes, facStockRes, aiRes, otherWhRes] = await Promise.all([
-    execSafe(whQuery, { facilityId }),
-    execSafe(itemDetailsQuery, { itemId }),
-    execSafe(facStockQuery, { facilityId, itemId }),
-    execSafe(aiQuery, { facilityId, itemId }),
-    execSafe(otherWhQuery, { itemId, facilityId }),
-  ]);
+  // Round-trip 1: run core + optional sub-queries with bounded concurrency to avoid pool bursts
+  const hasCachedWhId = options && options.whId !== undefined && options.whId !== null;
+  const round1Tasks = [
+    hasCachedWhId
+      ? () => Promise.resolve({ rows: [{ WAREHOUSEID: options.whId }] })
+      : () => execQuery('warehouseId', whQuery, { facilityId }),
+    () => execQuery('itemDetails', itemDetailsQuery, { itemId }),
+    () => execQuery('facilityStock', facStockQuery, { facilityId, itemId }),
+    () => execQuery('annualIndent', aiQuery, { facilityId, itemId }),
+    () => execQuery('otherWhStock', otherWhQuery, { itemId, facilityId }, { optional: true }),
+  ];
+  const [whRes, itemRes, facStockRes, aiRes, otherWhRes] = await mapWithConcurrency(
+    round1Tasks,
+    STOCK_DETAILS_SUBQUERY_CONCURRENCY,
+    (task) => task()
+  );
 
   const whId = whRes.rows.length > 0 ? whRes.rows[0].WAREHOUSEID : '0';
 
@@ -2933,8 +2981,8 @@ async function getItemStockDetails(facilityId, itemId, isMC = false) {
   const estDateQuery = `Select cgmscl.getQCPassDate(:itemId, :whId) as EstDate from dual`;
 
   const [stockRes, estDateRes] = await Promise.all([
-    execSafe(stockQuery, { itemId, whId }),
-    execSafe(estDateQuery, { itemId, whId }),
+    execQuery('whStock', stockQuery, { itemId, whId }),
+    execQuery('estQcPassDate', estDateQuery, { itemId, whId }, { optional: true }),
   ]);
 
   let readyStock = 0, qcStock = 0;

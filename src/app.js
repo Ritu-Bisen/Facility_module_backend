@@ -67,7 +67,7 @@ app.use(
         "script-src": ["'self'"], // Removed 'unsafe-inline' as per STQC recommendations
         "style-src": ["'self'"], // Removed 'unsafe-inline' as per STQC recommendations
         "img-src": ["'self'", "data:", "https:"],
-        "connect-src": ["'self'", "https://dpdmis.in", "http://dpdmis.in", "http://localhost:5173", "http://localhost:3000", "http://localhost:3001", "http://127.0.0.1:5173", "http://127.0.0.1:3000", "http://127.0.0.1:3001"],
+        "connect-src": ["'self'", "https://dpdmis.in", "http://dpdmis.in", "http://localhost:5173", "http://localhost:3000", "http://localhost:3002", "http://127.0.0.1:5173", "http://127.0.0.1:3000", "http://127.0.0.1:3002"],
         "frame-ancestors": ["'none'"],
       },
     },
@@ -85,11 +85,11 @@ const defaultAllowedOrigins = [
   'https://www.dpdmis.in',
   'http://localhost:5173',
   'http://localhost:3000',
-  'http://localhost:3001',
+  'http://localhost:3002',
   'http://localhost:5174',
   'http://127.0.0.1:5173',
   'http://127.0.0.1:3000',
-  'http://127.0.0.1:3001',
+  'http://127.0.0.1:3002',
   'http://127.0.0.1:5174',
 ];
 

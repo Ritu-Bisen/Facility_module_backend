@@ -330,4 +330,56 @@ describe('Production Bug Fixes Verification', () => {
       db.execute = origExecute;
     }
   });
+
+  it('10. db.getConnection() drops broken/timeout connections and falls back to drop:true if close() fails', async () => {
+    await db.close();
+    const closeCalls = [];
+    const origGetPool = db.oracledb.getPool;
+    let failFirstClose = true;
+
+    db.oracledb.getPool = () => ({
+      status: db.oracledb.POOL_STATUS_OPEN,
+      connectionsOpen: 2,
+      connectionsInUse: 1,
+      poolMin: 1,
+      poolMax: 15,
+      close: async () => {},
+      getConnection: async () => ({
+        callTimeout: 0,
+        execute: async () => {
+          const err = new Error('ORA-03113: end-of-file on communication channel');
+          err.errorNum = 3113;
+          throw err;
+        },
+        close: async function (...args) {
+          closeCalls.push(args);
+          if (failFirstClose && args.length === 0) {
+            failFirstClose = false;
+            throw new Error('NJS-500: connection is broken');
+          }
+        }
+      })
+    });
+
+    try {
+      // Case A: execute hits ORA-03113 -> close() automatically passes { drop: true }
+      const connA = await db.getConnection();
+      await assert.rejects(() => connA.execute('SELECT 1 FROM DUAL'), /ORA-03113/);
+      await connA.close();
+      await connA.close(); // idempotent second close should be a no-op
+      assert.equal(closeCalls.length, 1);
+      assert.deepEqual(closeCalls[0], [{ drop: true }]);
+
+      // Case B: normal close() throws -> falls back to close({ drop: true })
+      closeCalls.length = 0;
+      const connB = await db.getConnection();
+      await connB.close();
+      assert.equal(closeCalls.length, 2);
+      assert.equal(closeCalls[0].length, 0);
+      assert.deepEqual(closeCalls[1], [{ drop: true }]);
+    } finally {
+      await db.close();
+      db.oracledb.getPool = origGetPool;
+    }
+  });
 });

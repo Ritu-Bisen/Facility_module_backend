@@ -15,8 +15,12 @@ function readIntEnv(name, fallback) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
-const DB_POOL_MIN = readIntEnv('DB_POOL_MIN', 20);
 const DB_POOL_MAX = readIntEnv('DB_POOL_MAX', 30);
+const RAW_DB_POOL_MIN = readIntEnv('DB_POOL_MIN', 20);
+const DB_POOL_MIN = Math.min(RAW_DB_POOL_MIN, DB_POOL_MAX);
+if (RAW_DB_POOL_MIN > DB_POOL_MAX) {
+  logger.warn(`DB_POOL_MIN (${RAW_DB_POOL_MIN}) exceeds DB_POOL_MAX (${DB_POOL_MAX}); clamping poolMin to ${DB_POOL_MIN}`);
+}
 const DB_POOL_INCREMENT = readIntEnv('DB_POOL_INCREMENT', 5);
 const DB_POOL_TIMEOUT = readIntEnv('DB_POOL_TIMEOUT_SECONDS', 300);
 const DB_QUEUE_TIMEOUT_MS = readIntEnv('DB_QUEUE_TIMEOUT_MS', 30000);
@@ -25,6 +29,7 @@ const DB_CONNECT_TIMEOUT = readIntEnv('DB_CONNECT_TIMEOUT_SECONDS', 15);
 const DB_TRANSPORT_CONNECT_TIMEOUT = readIntEnv('DB_TRANSPORT_CONNECT_TIMEOUT_SECONDS', 10);
 const DB_EXPIRE_TIME = readIntEnv('DB_EXPIRE_TIME_MINUTES', 2);
 const DB_CALL_TIMEOUT_MS = readIntEnv('DB_CALL_TIMEOUT_MS', 60000);
+const DB_STMT_CACHE_SIZE = readIntEnv('DB_STMT_CACHE_SIZE', 30);
 const DB_POOL_MONITOR_INTERVAL_MS = readIntEnv('DB_POOL_MONITOR_INTERVAL_MS', 60000);
 const DB_HIGH_LOAD_LOG_THROTTLE_MS = readIntEnv('DB_HIGH_LOAD_LOG_THROTTLE_MS', 5000);
 let lastHighLoadWarnAt = 0;
@@ -170,7 +175,8 @@ async function getPool() {
             existing.poolIncrement === DB_POOL_INCREMENT &&
             existing.poolTimeout === DB_POOL_TIMEOUT &&
             existing.queueTimeout === DB_QUEUE_TIMEOUT_MS &&
-            existing.poolPingInterval === DB_POOL_PING_INTERVAL);
+            existing.poolPingInterval === DB_POOL_PING_INTERVAL &&
+            (existing.stmtCacheSize === undefined || existing.stmtCacheSize === DB_STMT_CACHE_SIZE));
 
         if (configMatches) {
           pool = existing;
@@ -207,11 +213,12 @@ async function getPool() {
       connectTimeout: DB_CONNECT_TIMEOUT,
       transportConnectTimeout: DB_TRANSPORT_CONNECT_TIMEOUT,
       expireTime: DB_EXPIRE_TIME,
+      stmtCacheSize: DB_STMT_CACHE_SIZE,
       enableStatistics: true
     });
 
     logger.info(
-      `Oracle Database connection pool initialized successfully (fetchArraySize=${oracledb.fetchArraySize}, prefetchRows=${oracledb.prefetchRows}, callTimeout=${DB_CALL_TIMEOUT_MS}ms, connectTimeout=${DB_CONNECT_TIMEOUT}s, transportConnectTimeout=${DB_TRANSPORT_CONNECT_TIMEOUT}s, expireTime=${DB_EXPIRE_TIME}m)`
+      `Oracle Database connection pool initialized successfully (poolMin=${DB_POOL_MIN}, poolMax=${DB_POOL_MAX}, poolIncrement=${DB_POOL_INCREMENT}, stmtCacheSize=${DB_STMT_CACHE_SIZE}, fetchArraySize=${oracledb.fetchArraySize}, prefetchRows=${oracledb.prefetchRows}, callTimeout=${DB_CALL_TIMEOUT_MS}ms, connectTimeout=${DB_CONNECT_TIMEOUT}s, transportConnectTimeout=${DB_TRANSPORT_CONNECT_TIMEOUT}s, expireTime=${DB_EXPIRE_TIME}m)`
     );
     logPoolStats('init', 'info');
     startPoolMonitor();
@@ -247,10 +254,16 @@ async function close() {
       }
     }
     if (pool) {
-      logPoolStats('shutdown', 'info');
-      await pool.close(10);
-      pool = null;
-      logger.info('Oracle Database connection pool closed gracefully');
+      const closingPool = pool;
+      try {
+        logPoolStats('shutdown', 'info');
+        if (typeof closingPool.close === 'function') {
+          await closingPool.close(10);
+        }
+        logger.info('Oracle Database connection pool closed gracefully');
+      } finally {
+        pool = null;
+      }
     }
   } catch (err) {
     logger.error(`Error closing Oracle DB Pool [code=${err.code || err.errorNum || 'N/A'}]: ${err.message}`);
@@ -305,9 +318,51 @@ function isBrokenConnectionError(err) {
   return /NJS-(003|018|500|503|511|516)|ORA-12170|ORA-12541|ORA-03113|ORA-03114|ORA-12514|ORA-01012|ORA-02396|DPI-1080/i.test(msg);
 }
 
+function isQueryTimeoutError(err) {
+  const msg = err?.message || '';
+  return /NJS-123|DPI-1067|ORA-01013/i.test(msg);
+}
+
+function shouldDropConnectionOnClose(err) {
+  if (!err) return false;
+  if (isBrokenConnectionError(err)) return true;
+  if (isQueryTimeoutError(err)) return true;
+  const msg = err?.message || '';
+  return /NJS-521|ORA-03135/i.test(msg);
+}
+
 function isPoolExhaustedError(err) {
   const msg = err?.message || '';
   return /NJS-040|NJS-047/i.test(msg);
+}
+
+async function closeConnectionSafely(originalClose, conn, { shouldDrop = false, options, context = 'db' } = {}) {
+  const wantsDrop = Boolean(shouldDrop) || Boolean(options && options.drop === true);
+  if (!wantsDrop && conn && 'callTimeout' in conn) {
+    conn.callTimeout = DB_CALL_TIMEOUT_MS;
+  }
+
+  try {
+    if (wantsDrop) {
+      return await originalClose(options && typeof options === 'object' ? { ...options, drop: true } : { drop: true });
+    }
+    if (options !== undefined) {
+      return await originalClose(options);
+    }
+    // Preserve 0-argument close() call for healthy pooled returns (avoids NJS-005 on undefined)
+    return await originalClose();
+  } catch (closeErr) {
+    logger.warn(`Error closing DB connection [${context}, drop=${wantsDrop}, code=${closeErr?.code || closeErr?.errorNum || 'N/A'}]: ${closeErr.message}`);
+    if (!wantsDrop) {
+      try {
+        return await originalClose({ drop: true });
+      } catch (dropErr) {
+        logger.error(`Failed to force-drop DB connection [${context}, code=${dropErr?.code || dropErr?.errorNum || 'N/A'}]: ${dropErr.message}`);
+        throw dropErr;
+      }
+    }
+    throw closeErr;
+  }
 }
 
 async function execute(sql, binds = [], opts = {}) {
@@ -339,27 +394,33 @@ async function execute(sql, binds = [], opts = {}) {
         throw err;
       }
 
-      if (isBrokenConnectionError(err)) {
+      if (shouldDropConnectionOnClose(err)) {
         shouldDrop = true;
+      }
+
+      if (isBrokenConnectionError(err)) {
         if (attempt <= maxRetries) {
-          logger.warn(`Database connection error [code=${errCode}], dropping broken connection and retrying (${attempt}/${maxRetries}): ${err.message}`);
+          logger.warn(`Database broken connection error [code=${errCode}], dropping connection and retrying (${attempt}/${maxRetries}): ${err.message}`);
           await new Promise((r) => setTimeout(r, 500 * attempt));
           continue;
         }
       }
 
-      logger.error(`Database execution error [code=${errCode}]: ${err.message}`);
+      if (isQueryTimeoutError(err)) {
+        logger.error(`Database query timeout [code=${errCode}]: ${err.message}`);
+      } else {
+        logger.error(`Database execution error [code=${errCode}]: ${err.message}`);
+      }
       throw err;
     } finally {
       if (connection) {
         try {
-          if (shouldDrop) {
-            await connection.close({ drop: true });
-          } else {
-            await connection.close();
-          }
-        } catch (closeErr) {
-          logger.warn(`Error closing pooled DB connection [drop=${shouldDrop}]: ${closeErr.message}`);
+          await closeConnectionSafely(connection.close.bind(connection), connection, {
+            shouldDrop,
+            context: 'execute'
+          });
+        } catch (_) {
+          // Error already logged in closeConnectionSafely
         }
         connection = null;
       }
@@ -370,11 +431,27 @@ async function execute(sql, binds = [], opts = {}) {
 async function getConnection() {
   const p = await getPool();
   maybeLogHighLoad(p, 'getConnection-high-load');
-  const conn = await p.getConnection();
+  let conn;
+  try {
+    conn = await p.getConnection();
+  } catch (err) {
+    const errCode = err?.code || err?.errorNum || 'N/A';
+    if (isPoolExhaustedError(err)) {
+      logPoolStats('getConnection-pool-error', 'error');
+    }
+    logger.error(`Database getConnection acquisition error [code=${errCode}]: ${err.message}`);
+    throw err;
+  }
   conn.callTimeout = DB_CALL_TIMEOUT_MS;
 
   const originalExecute = conn.execute.bind(conn);
+  const originalExecuteMany = typeof conn.executeMany === 'function' ? conn.executeMany.bind(conn) : null;
+  const originalCommit = typeof conn.commit === 'function' ? conn.commit.bind(conn) : null;
+  const originalRollback = typeof conn.rollback === 'function' ? conn.rollback.bind(conn) : null;
   const originalClose = conn.close.bind(conn);
+
+  let shouldDrop = false;
+  let isClosed = false;
 
   conn.execute = async function (sql, ...args) {
     try {
@@ -388,21 +465,61 @@ async function getConnection() {
       }
       return await originalExecute(sql, safeBinds, options, ...rest);
     } catch (err) {
+      if (shouldDropConnectionOnClose(err)) {
+        shouldDrop = true;
+      }
       logger.error(`Database connection.execute error [code=${err?.code || err?.errorNum || 'N/A'}]: ${err.message}`);
       throw err;
     }
   };
 
-  conn.close = async function (options) {
-    try {
-      if (options !== undefined) {
-        return await originalClose(options);
+  if (originalExecuteMany) {
+    conn.executeMany = async function (...args) {
+      try {
+        return await originalExecuteMany(...args);
+      } catch (err) {
+        if (shouldDropConnectionOnClose(err)) {
+          shouldDrop = true;
+        }
+        logger.error(`Database connection.executeMany error [code=${err?.code || err?.errorNum || 'N/A'}]: ${err.message}`);
+        throw err;
       }
-      return await originalClose();
-    } catch (err) {
-      logger.warn(`Error closing DB connection [code=${err?.code || err?.errorNum || 'N/A'}]: ${err.message}`);
-      throw err;
-    }
+    };
+  }
+
+  if (originalCommit) {
+    conn.commit = async function (...args) {
+      try {
+        return await originalCommit(...args);
+      } catch (err) {
+        if (shouldDropConnectionOnClose(err)) {
+          shouldDrop = true;
+        }
+        throw err;
+      }
+    };
+  }
+
+  if (originalRollback) {
+    conn.rollback = async function (...args) {
+      try {
+        return await originalRollback(...args);
+      } catch (err) {
+        // Failed rollback leaves session state uncertain; drop instead of returning to pool
+        shouldDrop = true;
+        throw err;
+      }
+    };
+  }
+
+  conn.close = async function (options) {
+    if (isClosed) return;
+    isClosed = true;
+    return closeConnectionSafely(originalClose, conn, {
+      shouldDrop,
+      options,
+      context: 'getConnection'
+    });
   };
 
   return conn;
@@ -415,5 +532,9 @@ module.exports = {
   getConnection,
   getPoolStats,
   logPoolStats,
+  isBrokenConnectionError,
+  isPoolExhaustedError,
+  isQueryTimeoutError,
+  shouldDropConnectionOnClose,
   oracledb
 };
