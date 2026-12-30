@@ -4,8 +4,8 @@ const cache = require('../utils/memoryCache');
 const logger = require('../utils/logger');
 
 const MASTER_TTL_MS = 5 * 60 * 1000;
-const NOC_ITEMS_ENRICH_CONCURRENCY = 3;
-const STOCK_DETAILS_SUBQUERY_CONCURRENCY = 3;
+const NOC_ITEMS_ENRICH_CONCURRENCY = 2;
+const STOCK_DETAILS_SUBQUERY_CONCURRENCY = 2;
 
 async function mapWithConcurrency(items, concurrency, worker) {
   if (!Array.isArray(items) || items.length === 0) return [];
@@ -29,8 +29,18 @@ function isFatalDbError(err) {
   if (typeof db.isPoolExhaustedError === 'function' && db.isPoolExhaustedError(err)) return true;
   if (typeof db.isBrokenConnectionError === 'function' && db.isBrokenConnectionError(err)) return true;
   if (typeof db.isQueryTimeoutError === 'function' && db.isQueryTimeoutError(err)) return true;
-  const msg = err?.message || '';
-  return /NJS-(003|018|040|047|123|500|503|511|516|521)|DPI-(1067|1080)|ORA-(01012|01013|02396|03113|03114|03135|12170|12514|12541)/i.test(msg);
+  const msg = `${err?.code || ''} ${err?.message || ''}`;
+  return /NJS-(003|018|040|047|076|123|500|503|511|516|521)|DPI-(1067|1080)|ORA-(01012|01013|02396|03113|03114|03135|12170|12514|12541)/i.test(msg);
+}
+
+/**
+ * Rethrows fatal pool/connection/timeout errors while keeping empty-row fallback for non-fatal SQL errors.
+ */
+function fallbackEmptyRowsOnNonFatal(err) {
+  if (isFatalDbError(err)) {
+    throw err;
+  }
+  return { rows: [] };
 }
 
 /**
@@ -265,16 +275,38 @@ async function deleteNoc(nocId) {
     throw new Error("Reference Found. Cannot delete NOC.");
   }
 
-  await db.execute(
-    `DELETE FROM MASCGMSCNOCITEMS WHERE NOCID = :nocId`,
-    { nocId },
-    { autoCommit: false }
-  );
-  await db.execute(
-    `DELETE FROM MASCGMSCNOC WHERE NOCID = :nocId`,
-    { nocId },
-    { autoCommit: true }
-  );
+  let connection;
+  try {
+    connection = await db.getConnection();
+    await connection.execute(
+      `DELETE FROM MASCGMSCNOCITEMS WHERE NOCID = :nocId`,
+      { nocId },
+      { autoCommit: false }
+    );
+    await connection.execute(
+      `DELETE FROM MASCGMSCNOC WHERE NOCID = :nocId`,
+      { nocId },
+      { autoCommit: false }
+    );
+    await connection.commit();
+  } catch (err) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rbErr) {
+        console.error('deleteNoc rollback error:', rbErr.message);
+      }
+    }
+    throw err;
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        console.error('deleteNoc close error:', closeErr.message);
+      }
+    }
+  }
 }
 
 const DHS_FACILITY_TYPE_IDS = new Set([
@@ -302,7 +334,7 @@ async function resolveFacilityIndentProfile(facilityId, hints = {}) {
        WHERE f.FACILITYID = :facilityId`,
       { facilityId },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
-    ).catch(() => ({ rows: [] }));
+    ).catch(fallbackEmptyRowsOnNonFatal);
     if (res.rows && res.rows.length > 0) {
       if (!ftId && res.rows[0].FACILITYTYPEID !== undefined && res.rows[0].FACILITYTYPEID !== null) {
         ftId = Number(res.rows[0].FACILITYTYPEID);
@@ -353,12 +385,13 @@ async function completeNoc(nocId, { facilityId = null, facilityTypeId = null } =
        WHERE nc.NOCID = :nocId`,
       { nocId },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
-    ).catch(() => ({ rows: [] }));
+    ).catch(fallbackEmptyRowsOnNonFatal);
     if (facRes.rows && facRes.rows.length > 0 && facRes.rows[0].FACILITYTYPEID !== null) {
       resolvedFtId = String(facRes.rows[0].FACILITYTYPEID).trim();
     }
   }
 
+  let shouldClearCmhoRemarks = false;
   if (resolvedFtId === '352' || resolvedFtId === '353') {
     const cmhoSelRes = await db.execute(
       `SELECT nci.SR, nci.CGMSCLREMARKS, nci.CMHOAPPLIEDDTTIME
@@ -371,10 +404,16 @@ async function completeNoc(nocId, { facilityId = null, facilityTypeId = null } =
          AND nc.NOCID = :nocId`,
       { nocId },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
-    ).catch(() => ({ rows: [] }));
+    ).catch(fallbackEmptyRowsOnNonFatal);
 
-    if (cmhoSelRes.rows && cmhoSelRes.rows.length > 0) {
-      await db.execute(
+    shouldClearCmhoRemarks = Boolean(cmhoSelRes.rows && cmhoSelRes.rows.length > 0);
+  }
+
+  if (shouldClearCmhoRemarks) {
+    let connection;
+    try {
+      connection = await db.getConnection();
+      await connection.execute(
         `UPDATE MASCGMSCNOCITEMS
          SET CGMSCLREMARKS = NULL,
              CMHOAPPLIEDDTTIME = SYSDATE
@@ -391,7 +430,31 @@ async function completeNoc(nocId, { facilityId = null, facilityTypeId = null } =
         { nocId },
         { autoCommit: false }
       );
+      await connection.execute(
+        `UPDATE MASCGMSCNOC SET STATUS = 'C', NOCDATE = SYSDATE WHERE NOCID = :nocId`,
+        { nocId },
+        { autoCommit: false }
+      );
+      await connection.commit();
+    } catch (err) {
+      if (connection) {
+        try {
+          await connection.rollback();
+        } catch (rbErr) {
+          console.error('completeNoc rollback error:', rbErr.message);
+        }
+      }
+      throw err;
+    } finally {
+      if (connection) {
+        try {
+          await connection.close();
+        } catch (closeErr) {
+          console.error('completeNoc close error:', closeErr.message);
+        }
+      }
     }
+    return;
   }
 
   await db.execute(
@@ -572,6 +635,9 @@ async function getNocItems(nocId, facilityId = null, isMC = false, opts = {}) {
         return res.rows;
       }
     } catch (dhsErr) {
+      if (isFatalDbError(dhsErr)) {
+        throw dhsErr;
+      }
       console.warn('dhsQuery in getNocItems failed, falling back to direct query:', dhsErr.message);
     }
   }

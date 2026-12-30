@@ -3,12 +3,17 @@ const storageLocationModel = require('../models/storageLocationModel');
 const storageLocationController = {
   getLocations: async (req, res, next) => {
     try {
-      const facilityId = req.user?.facilityId || req.user?.facilityid;
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 20;
+      const facilityId = req.user?.facilityId ?? req.user?.facilityid;
+      const parsedFacilityId = Number(facilityId);
+      if (facilityId === undefined || facilityId === null || String(facilityId).trim() === '' || !Number.isFinite(parsedFacilityId)) {
+        return res.json([]);
+      }
+
+      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+      const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 20));
       const searchId = req.query.searchId || null;
 
-      const locations = await storageLocationModel.getLocations(facilityId, page, limit, searchId);
+      const locations = await storageLocationModel.getLocations(parsedFacilityId, page, limit, searchId);
       res.json(locations);
     } catch (error) {
       next(error);

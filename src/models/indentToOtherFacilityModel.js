@@ -359,9 +359,31 @@ async function updateIndent(indentId, fromFacilityId, accYrSetId) {
 
 // ─── Delete Entire Indent ─────────────────────────────────────────────────────
 async function deleteIndent(indentId) {
-    // Delete items first
-    await db.execute(`DELETE FROM MASFACDEMANDITEMS WHERE INDENTID = :indentId`, { indentId }, { autoCommit: false });
-    // Delete header
-    await db.execute(`DELETE FROM MASFACTRANSFERS WHERE INDENTID = :indentId`, { indentId }, { autoCommit: true });
-    return true;
+    let connection;
+    try {
+        connection = await db.getConnection();
+        // Delete items first
+        await connection.execute(`DELETE FROM MASFACDEMANDITEMS WHERE INDENTID = :indentId`, { indentId }, { autoCommit: false });
+        // Delete header
+        await connection.execute(`DELETE FROM MASFACTRANSFERS WHERE INDENTID = :indentId`, { indentId }, { autoCommit: false });
+        await connection.commit();
+        return true;
+    } catch (err) {
+        if (connection) {
+            try {
+                await connection.rollback();
+            } catch (rbErr) {
+                console.error('deleteIndent rollback error:', rbErr.message);
+            }
+        }
+        throw err;
+    } finally {
+        if (connection) {
+            try {
+                await connection.close();
+            } catch (closeErr) {
+                console.error('deleteIndent close error:', closeErr.message);
+            }
+        }
+    }
 }

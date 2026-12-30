@@ -250,6 +250,13 @@ describe('DHS Facility Monthly Indent Save Item Logic (CgmsclNocDHS.aspx.cs pari
   it('11. Controller saveNocItem, updateNocItem, and completeNoc follow DHS rules for DH/CMHO (352/353)', async () => {
     const calls = [];
     const origExecute = db.execute;
+    const origGetConnection = db.getConnection;
+    db.getConnection = async () => ({
+      execute: async (sql, binds, opts) => db.execute(sql, binds, opts),
+      commit: async () => {},
+      rollback: async () => {},
+      close: async () => {}
+    });
     db.execute = async (sql, binds, opts) => {
       calls.push({ sql, binds, opts });
       if (/SELECT itemid FROM mascgmscnocitems/i.test(sql)) return { rows: [] };
@@ -347,6 +354,7 @@ describe('DHS Facility Monthly Indent Save Item Logic (CgmsclNocDHS.aspx.cs pari
       assert.ok(cmhoCompUpd);
     } finally {
       db.execute = origExecute;
+      db.getConnection = origGetConnection;
     }
   });
 });

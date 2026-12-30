@@ -333,7 +333,7 @@ function shouldDropConnectionOnClose(err) {
 
 function isPoolExhaustedError(err) {
   const msg = err?.message || '';
-  return /NJS-040|NJS-047/i.test(msg);
+  return /NJS-040|NJS-047|NJS-076/i.test(msg);
 }
 
 async function closeConnectionSafely(originalClose, conn, { shouldDrop = false, options, context = 'db' } = {}) {

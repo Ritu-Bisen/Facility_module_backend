@@ -30,6 +30,7 @@ async function getItems(facilityId, inStockOnly = false) {
         INNER JOIN tbfacilityoutwards ftbo
           ON ftbo.issueitemid = fsi.issueitemid
         WHERE fs.status = 'C'
+          AND fs.facilityid = :facilityId
         GROUP BY fsi.itemid, fs.facilityid, ftbo.inwno
       ) iq ON rb.inwno = iq.inwno AND iq.itemid = i.itemid AND iq.facilityid = r.facilityid
       WHERE r.facilityid = :facilityId
@@ -42,7 +43,13 @@ async function getItems(facilityId, inStockOnly = false) {
         mi.itemcode,
         mi.itemname,
         mi.strength1
-      HAVING SUM(NVL(rb.absrqty, 0) - NVL(iq.issueqty, 0)) > 0
+      HAVING SUM(
+        CASE
+          WHEN NVL(rb.absrqty, 0) - NVL(iq.issueqty, 0) > 0
+          THEN NVL(rb.absrqty, 0) - NVL(iq.issueqty, 0)
+          ELSE 0
+        END
+      ) > 0
       ORDER BY mi.itemname
     `;
   } else {
@@ -56,7 +63,7 @@ async function getItems(facilityId, inStockOnly = false) {
       FROM tbfacilityreceiptbatches rb
       INNER JOIN tbfacilityreceiptitems i
         ON rb.facreceiptitemid = i.facreceiptitemid
-      INNER JOIN masitems mi
+      INNER JOIN vmasitems mi
         ON mi.itemid = i.itemid
       INNER JOIN tbfacilityreceipts r
         ON r.facreceiptid = i.facreceiptid

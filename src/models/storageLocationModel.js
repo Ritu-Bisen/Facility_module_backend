@@ -3,18 +3,26 @@ const oracledb = require('oracledb');
 
 const storageLocationModel = {
   getLocations: async (facilityId, page = 1, limit = 20, searchId = null) => {
-    const offset = (page - 1) * limit;
+    const parsedFacilityId = Number(facilityId);
+    if (facilityId === undefined || facilityId === null || String(facilityId).trim() === '' || !Number.isFinite(parsedFacilityId)) {
+      return [];
+    }
+
+    const safePage = Math.max(1, parseInt(page, 10) || 1);
+    const safeLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 20));
+    const offset = (safePage - 1) * safeLimit;
+
     let query = `
       SELECT RackID, locationno, warehouseid, userid
       FROM MasRacks
       WHERE warehouseid = :facilityId
     `;
-    const binds = { facilityId: Number(facilityId) };
+    const binds = { facilityId: parsedFacilityId };
 
     if (searchId && String(searchId).trim() !== '') {
       const trimmedSearch = String(searchId).trim();
       const numId = Number(trimmedSearch);
-      if (!isNaN(numId) && numId > 0) {
+      if (Number.isFinite(numId) && numId > 0) {
         query += ` AND (RackID = :searchId OR LOWER(locationno) = LOWER(:searchStr)) `;
         binds.searchId = numId;
         binds.searchStr = trimmedSearch;
@@ -30,7 +38,7 @@ const storageLocationModel = {
     `;
     
     binds.offset = offset;
-    binds.limit = limit;
+    binds.limit = safeLimit;
 
     const result = await db.execute(query, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
     return result.rows.map(row => ({
